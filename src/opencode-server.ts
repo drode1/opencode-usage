@@ -9,7 +9,7 @@ import {
 } from "./opencode-subscription-usage.js";
 
 export default Plugin.define({
-	id: "@eremezov/opencode-usage",
+	id: "usage",
 	async setup(ctx) {
 		for (const rpc of [SubscriptionUsage, RuneSubscriptions])
 			await ctx.rpc.register(rpc, {
