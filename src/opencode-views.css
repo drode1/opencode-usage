@@ -1,0 +1,206 @@
+.usage-table-scroll {
+	overflow-x: auto;
+}
+
+.usage-table {
+	width: 100%;
+	border-collapse: collapse;
+	font-variant-numeric: tabular-nums;
+	text-align: left;
+}
+
+.usage-table th,
+.usage-table td {
+	padding: 6px 8px;
+	vertical-align: top;
+	border-bottom: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.usage-table :is(td, th):first-child {
+	padding-left: 0;
+}
+
+.usage-table :is(td, th):last-child {
+	padding-right: 0;
+}
+
+.usage-table--sessions {
+	min-width: 25rem;
+}
+
+.usage-table--sessions :is(td, th):not(:first-child),
+.usage-table--limits :is(td, th):not(:first-child) {
+	white-space: nowrap;
+}
+
+.usage-table--sessions :is(td, th):nth-child(n + 2):nth-child(-n + 4) {
+	text-align: right;
+}
+
+.usage-session-title {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 3;
+	overflow: hidden;
+	text-align: left;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	cursor: pointer;
+}
+
+.usage-session-title:is(:hover, :focus-visible) {
+	text-decoration: underline;
+}
+
+.usage-calendar {
+	--usage-cell: 8px;
+	--usage-gap: 1px;
+	--usage-weeks: 20px repeat(7, 13px);
+	/* Month starts are at least four week columns apart. Keep a 4px gap. */
+	--usage-month-width: calc(4 * (var(--usage-cell) + var(--usage-gap)) - 4px);
+	display: grid;
+	position: relative;
+	grid-template-columns: max-content minmax(0, 1fr);
+	column-gap: 8px;
+	margin-block: 12px 4px;
+}
+
+.usage-weekdays,
+.usage-calendar-grid {
+	display: grid;
+	grid-template-rows: var(--usage-weeks);
+	gap: var(--usage-gap);
+}
+
+.usage-weekdays,
+.usage-month,
+.usage-calendar-key {
+	font-size: 11px;
+	line-height: 1;
+}
+
+.usage-calendar-scroll {
+	overflow-x: auto;
+	padding-bottom: 4px;
+}
+
+.usage-calendar-tooltip {
+	--usage-tooltip-width: min(12rem, 100%);
+	position: absolute;
+	z-index: 1;
+	top: max(0px, calc(var(--usage-tooltip-y) - 2.75rem));
+	left: clamp(
+		0px,
+		calc(var(--usage-tooltip-x) - var(--usage-tooltip-width) / 2),
+		calc(100% - var(--usage-tooltip-width))
+	);
+	box-sizing: border-box;
+	width: var(--usage-tooltip-width);
+	padding: 4px 6px;
+	border: 1px solid currentColor;
+	border-radius: 4px;
+	background: Canvas;
+	color: CanvasText;
+	font-size: 11px;
+	line-height: 1.25;
+	overflow-wrap: anywhere;
+	pointer-events: none;
+}
+
+.usage-calendar-content {
+	width: max-content;
+	margin-right: auto;
+}
+
+.usage-calendar-grid {
+	width: max-content;
+	grid-auto-columns: var(--usage-cell);
+	align-items: center;
+	padding-inline-start: calc(var(--usage-month-width) - var(--usage-cell));
+}
+
+.usage-month {
+	grid-row: 1;
+	align-self: center;
+	justify-self: end;
+	inline-size: max-content;
+	max-inline-size: var(--usage-month-width);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.usage-day {
+	display: inline-block;
+	width: var(--usage-cell, 10px);
+	height: var(--usage-cell, 10px);
+	border-radius: 2px;
+	background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.usage-day[data-level="1"] {
+	background: #9be9a8;
+}
+
+.usage-day[data-level="2"] {
+	background: #40c463;
+}
+
+.usage-day[data-level="3"] {
+	background: #30a14e;
+}
+
+.usage-day[data-level="4"] {
+	background: #216e39;
+}
+
+.usage-calendar-key {
+	display: flex;
+	align-items: center;
+	justify-content: end;
+	gap: 4px;
+	margin-top: 6px;
+}
+
+.usage-weekdays {
+	align-items: center;
+}
+
+.usage-table--limits {
+	min-width: 30rem;
+}
+
+.usage-limit-provider {
+	margin-block: 12px 2px;
+	font-weight: 600;
+}
+
+.usage-used {
+	--usage-tone: #2d9c56;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.usage-used[data-tone="warning"] {
+	--usage-tone: #d59908;
+}
+
+.usage-used[data-tone="limit"] {
+	--usage-tone: #e54545;
+}
+
+.usage-meter {
+	display: inline-block;
+	width: 42px;
+	height: 7px;
+	border-radius: 2px;
+	overflow: hidden;
+	background: color-mix(in srgb, var(--usage-tone) 23%, transparent);
+}
+
+.usage-meter > span {
+	display: block;
+	height: 100%;
+	background: var(--usage-tone);
+}

@@ -1,0 +1,484 @@
+import type { Plugin } from "@opencode/plugin";
+import { parseCursorCentsBucket } from "./cursor-limits.js";
+import type {
+	QuotaRow,
+	ResetInput,
+	ResetResult,
+	SubscriptionQuota,
+} from "./opencode-subscription-rpc.js";
+
+const CURSOR_USAGE = "https://api2.cursor.sh/auth/usage";
+const CURSOR_SUMMARY = "https://cursor.com/api/usage-summary";
+const CURSOR_PLAN =
+	"https://api2.cursor.sh/aiserver.v1.DashboardService/GetPlanInfo";
+const CODEX_USAGE = "https://chatgpt.com/backend-api/wham/usage";
+const CODEX_RESETS =
+	"https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
+
+function record(value: unknown): Record<string, unknown> {
+	return value !== null && typeof value === "object" && !Array.isArray(value)
+		? (value as Record<string, unknown>)
+		: {};
+}
+
+function number(value: unknown): number | undefined {
+	const parsed =
+		typeof value === "string" && value.trim() ? Number(value) : value;
+	return typeof parsed === "number" && Number.isFinite(parsed) && parsed >= 0
+		? parsed
+		: undefined;
+}
+
+function timestamp(value: unknown): number {
+	const numeric = number(value);
+	if (numeric !== undefined) return numeric < 1e12 ? numeric * 1000 : numeric;
+	const date = typeof value === "string" ? Date.parse(value) : NaN;
+	return Number.isFinite(date) ? date : 0;
+}
+
+function percentage(
+	label: string,
+	window: string,
+	value: unknown,
+	resetsAt: number,
+): QuotaRow[] {
+	const used = number(value);
+	if (used === undefined) return [];
+	return [
+		{
+			label,
+			window,
+			usedPercent: Math.min(100, used),
+			remaining: Math.max(0, 100 - used),
+			unit: "percent",
+			resetsAt,
+		},
+	];
+}
+
+function cursorDollars(
+	label: string,
+	window: string,
+	bucket: Record<string, unknown>,
+	resetsAt: number,
+	useReportedPercent = false,
+): QuotaRow[] {
+	const amount = parseCursorCentsBucket(bucket);
+	if (amount?.limit === undefined || amount.remaining === undefined) return [];
+	const used = useReportedPercent ? number(bucket.totalPercentUsed) : undefined;
+	const usedPercent = Math.min(
+		100,
+		used ?? (1 - amount.remaining / amount.limit) * 100,
+	);
+	return [
+		{
+			label,
+			window,
+			usedPercent,
+			remaining:
+				used === undefined
+					? amount.remaining
+					: (1 - usedPercent / 100) * amount.limit,
+			cap: amount.limit,
+			unit: "usd",
+			resetsAt,
+		},
+	];
+}
+
+function cursorMonthlyReset(summary: Record<string, unknown>): number {
+	const end =
+		timestamp(summary.billingCycleEnd) || timestamp(summary.endOfMonth);
+	if (end) return end;
+	const start =
+		timestamp(summary.billingCycleStart) || timestamp(summary.startOfMonth);
+	if (!start) return 0;
+	const date = new Date(start);
+	return date.setUTCMonth(date.getUTCMonth() + 1);
+}
+
+export function parseCursorQuotas(value: unknown, weeklyReset = 0): QuotaRow[] {
+	const summary = record(value);
+	const usage = record(summary.individualUsage);
+	const plan = record(usage.plan);
+	const onDemand = record(usage.onDemand);
+	const monthlyReset = cursorMonthlyReset(summary);
+	if (
+		typeof summary.membershipType === "string" &&
+		summary.membershipType.startsWith("unified_")
+	) {
+		const pool = cursorDollars(
+			"Cursor Models",
+			"Weekly",
+			plan,
+			weeklyReset,
+			true,
+		);
+		return [
+			...(pool.length || plan.enabled === false
+				? pool
+				: percentage(
+						"Cursor Models",
+						"Weekly",
+						plan.totalPercentUsed,
+						weeklyReset,
+					)),
+			...cursorDollars(
+				"Other Models (prepaid credit)",
+				"Prepaid credit",
+				onDemand,
+				0,
+			),
+		];
+	}
+	const overall = cursorDollars(
+		"Personal Usage",
+		"Monthly",
+		record(usage.overall),
+		monthlyReset,
+	);
+	const split =
+		plan.enabled === false
+			? []
+			: [
+					...percentage(
+						"Cursor Models",
+						"Monthly",
+						plan.autoPercentUsed,
+						monthlyReset,
+					),
+					...percentage(
+						"Other Models",
+						"Monthly",
+						plan.apiPercentUsed,
+						monthlyReset,
+					),
+				];
+	const included = overall.length
+		? overall
+		: split.length
+			? split
+			: cursorDollars("Personal Usage", "Monthly", plan, monthlyReset, true);
+	return [
+		...included,
+		...cursorDollars("On-Demand Usage", "Monthly", onDemand, monthlyReset),
+		...Object.entries(record(summary.teamUsage)).flatMap(([key, bucket]) =>
+			cursorDollars(`Team ${key}`, "Monthly", record(bucket), monthlyReset),
+		),
+	];
+}
+
+export function parseCodexQuotas(value: unknown, now: number): QuotaRow[] {
+	const payload = record(value);
+	const windows = (rate: Record<string, unknown>, label: string) =>
+		["primary_window", "secondary_window"].flatMap((key, index) => {
+			const window = record(rate[key]);
+			const seconds = number(window.limit_window_seconds);
+			const duration = seconds
+				? seconds % 86_400 === 0
+					? `${seconds / 86_400}d`
+					: `${Math.round(seconds / 3600)}h`
+				: index === 0
+					? "Primary"
+					: "Secondary";
+			const after = number(window.reset_after_seconds);
+			const resetsAt =
+				timestamp(window.reset_at) ||
+				(after === undefined ? 0 : now + after * 1000);
+			return percentage(label, duration, window.used_percent, resetsAt);
+		});
+	const additional = Array.isArray(payload.additional_rate_limits)
+		? payload.additional_rate_limits
+		: [];
+	return [
+		...windows(record(payload.rate_limit), "Codex"),
+		...additional.flatMap((value) => {
+			const extra = record(value);
+			const label =
+				typeof extra.limit_name === "string"
+					? extra.limit_name
+					: "Additional limit";
+			return windows(record(extra.rate_limit), label);
+		}),
+	];
+}
+
+function tokenClaims(access: string): Record<string, unknown> {
+	try {
+		return record(
+			JSON.parse(Buffer.from(access.split(".")[1], "base64url").toString()),
+		);
+	} catch {
+		return {};
+	}
+}
+
+async function lookup(url: string, init: RequestInit, signal: AbortSignal) {
+	try {
+		const response = await fetch(url, {
+			...init,
+			redirect: "error",
+			signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
+		});
+		return response.ok ? record(await response.json()) : {};
+	} catch {
+		signal.throwIfAborted();
+		return {};
+	}
+}
+
+async function cursorQuotas(
+	access: string,
+	signal: AbortSignal,
+): Promise<QuotaRow[]> {
+	const sub = tokenClaims(access).sub;
+	const user = typeof sub === "string" ? sub.split("|").at(-1) : undefined;
+	const headers = {
+		Accept: "application/json",
+		Authorization: `Bearer ${access}`,
+	};
+	if (user) {
+		const summary = await lookup(
+			CURSOR_SUMMARY,
+			{
+				headers: {
+					Accept: "application/json",
+					Cookie: `WorkosCursorSessionToken=${encodeURIComponent(`${user}::${access}`)}`,
+				},
+			},
+			signal,
+		);
+		let weeklyReset = 0;
+		if (
+			typeof summary.membershipType === "string" &&
+			summary.membershipType.startsWith("unified_")
+		) {
+			const plan = await lookup(
+				CURSOR_PLAN,
+				{
+					method: "POST",
+					headers: {
+						...headers,
+						"Content-Type": "application/json",
+						"Connect-Protocol-Version": "1",
+					},
+					body: "{}",
+				},
+				signal,
+			);
+			weeklyReset = timestamp(record(plan.planInfo).includedUsageResetsAt);
+		}
+		const rows = parseCursorQuotas(summary, weeklyReset);
+		if (rows.length) return rows;
+	}
+	const usage = await lookup(CURSOR_USAGE, { headers }, signal);
+	return Object.entries(usage).flatMap(([label, value]) => {
+		const bucket = record(value);
+		const used = number(bucket.numRequests);
+		const cap = number(bucket.maxRequestUsage);
+		if (used === undefined || !cap) return [];
+		return [
+			{
+				label,
+				window: "Monthly",
+				usedPercent: Math.min(100, (100 * used) / cap),
+				remaining: Math.max(0, cap - used),
+				cap,
+				unit: "requests",
+				resetsAt: cursorMonthlyReset(usage),
+			},
+		];
+	});
+}
+
+function codexHeaders(access: string) {
+	const account = record(
+		tokenClaims(access)["https://api.openai.com/auth"],
+	).chatgpt_account_id;
+	if (typeof account !== "string" || !account) return;
+	return {
+		Authorization: `Bearer ${access}`,
+		"ChatGPT-Account-Id": account,
+	};
+}
+
+function creditEntries(inventory: Record<string, unknown>, accountId: string) {
+	const entries: { id?: string; expiresAt: number }[] = [];
+	if (!Array.isArray(inventory.credits)) return entries;
+	const seen = new Set<string>();
+	for (const value of inventory.credits) {
+		const credit = record(value);
+		if (credit.status !== undefined && credit.status !== "available") continue;
+		const expiry =
+			typeof credit.expires_at === "string"
+				? Date.parse(credit.expires_at)
+				: NaN;
+		if (expiry <= Date.now()) continue;
+		const id =
+			typeof credit.id === "string" && credit.id.trim() ? credit.id : undefined;
+		if (id && seen.has(id)) continue;
+		if (id) seen.add(id);
+		const submitted = submittedResets.get(JSON.stringify([accountId, id]));
+		if (submitted === "unavailable") continue;
+		const available =
+			credit.status === "available" &&
+			!submitted &&
+			(credit.expires_at == null || Number.isFinite(expiry));
+		entries.push(
+			available && id
+				? { id, expiresAt: Number.isFinite(expiry) ? expiry : 0 }
+				: { expiresAt: Number.isFinite(expiry) ? expiry : 0 },
+		);
+	}
+	return entries.sort(
+		(a, b) =>
+			Number(!a.expiresAt) - Number(!b.expiresAt) || a.expiresAt - b.expiresAt,
+	);
+}
+
+const pendingResets = new Set<string>();
+const submittedResets = new Map<string, "unknown" | "unavailable">();
+
+export async function applyReset(
+	integration: Plugin.Context["integration"],
+	input: ResetInput,
+	signal: AbortSignal,
+): Promise<ResetResult> {
+	const { accountId, connectionId, creditId } = input;
+	const key = JSON.stringify([accountId, creditId]);
+	if (pendingResets.has(key)) return "busy";
+	pendingResets.add(key);
+	try {
+		const { data } = await integration.list(undefined, { signal });
+		const connection = data
+			.find((i) => i.id === "openai")
+			?.connections.find(
+				(c) => c.type === "credential" && c.id === connectionId,
+			);
+		if (
+			connection?.type !== "credential" ||
+			connection.method !== "oauth" ||
+			connection.status?.status === "needs_auth"
+		)
+			return "unavailable";
+		const credential = await integration.connection.resolve(connection);
+		if (
+			credential?.type !== "oauth" ||
+			!credential.access ||
+			!(credential.expires > Date.now())
+		)
+			return "unavailable";
+		const headers = codexHeaders(credential.access);
+		if (!headers || headers["ChatGPT-Account-Id"] !== accountId)
+			return "unavailable";
+		const previous = submittedResets.get(key);
+		if (previous) return previous;
+		const inventory = await lookup(CODEX_RESETS, { headers }, signal);
+		if (!creditEntries(inventory, accountId).some((c) => c.id === creditId))
+			return "unavailable";
+		signal.throwIfAborted();
+		const body = JSON.stringify({
+			credit_id: creditId,
+			redeem_request_id: crypto.randomUUID(),
+		});
+		submittedResets.set(key, "unknown");
+		const response = await lookup(
+			`${CODEX_RESETS}/consume`,
+			{
+				method: "POST",
+				headers: { ...headers, "Content-Type": "application/json" },
+				body,
+			},
+			signal,
+		);
+		if (response.code === "reset" || response.code === "already_redeemed") {
+			submittedResets.set(key, "unavailable");
+			return "applied";
+		}
+		if (response.code === "nothing_to_reset" || response.code === "no_credit") {
+			submittedResets.delete(key);
+			return "rejected";
+		}
+		return "unknown";
+	} catch {
+		return submittedResets.get(key) ?? "unavailable";
+	} finally {
+		pendingResets.delete(key);
+	}
+}
+
+async function codexQuotas(
+	access: string,
+	connectionId: string,
+	signal: AbortSignal,
+): Promise<Pick<SubscriptionQuota, "rows" | "resetCredits" | "accountId">> {
+	const headers = codexHeaders(access);
+	if (!headers) return { rows: [] };
+	const accountId = headers["ChatGPT-Account-Id"];
+	const payload = await lookup(CODEX_USAGE, { headers }, signal);
+	const rows = parseCodexQuotas(payload, Date.now());
+	const reportedCount = number(
+		record(payload.rate_limit_reset_credits).available_count,
+	);
+	const inventory = await lookup(CODEX_RESETS, { headers }, signal);
+	const count = number(inventory.available_count) ?? reportedCount;
+	if (count === undefined && !Array.isArray(inventory.credits))
+		return { rows, accountId };
+	const entries = creditEntries(inventory, accountId);
+	return {
+		rows,
+		accountId,
+		resetCredits: {
+			availableCount: Math.max(entries.length, Math.trunc(count ?? 0)),
+			entries,
+			connectionId,
+			accountId,
+		},
+	};
+}
+
+export async function loadSubscriptionQuotas(
+	integration: Plugin.Context["integration"],
+	signal: AbortSignal,
+): Promise<SubscriptionQuota[]> {
+	const { data } = await integration.list(undefined, { signal });
+	const quotas = await Promise.all(
+		data.flatMap(({ id, connections }) => {
+			if (id !== "cursor" && id !== "openai") return [];
+			return connections.map(
+				async (connection): Promise<SubscriptionQuota | undefined> => {
+					if (
+						connection.type !== "credential" ||
+						connection.method !== "oauth" ||
+						connection.status?.status === "needs_auth"
+					)
+						return;
+					const credential = await integration.connection
+						.resolve(connection)
+						.catch(() => undefined);
+					signal.throwIfAborted();
+					if (
+						credential?.type !== "oauth" ||
+						!credential.access ||
+						credential.expires <= Date.now()
+					)
+						return;
+					const quota =
+						id === "cursor"
+							? { rows: await cursorQuotas(credential.access, signal) }
+							: await codexQuotas(credential.access, connection.id, signal);
+					if (!quota.rows.length && !quota.resetCredits) return;
+					// The label is display text and may repeat. Quotas travel with the
+					// credential connection id and, for Codex, the account id from its token.
+					return {
+						providerID: id,
+						account: connection.label,
+						connectionId: connection.id,
+						...quota,
+					};
+				},
+			);
+		}),
+	);
+	return quotas.filter((quota) => quota !== undefined);
+}

@@ -1,0 +1,1180 @@
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import { expect, it } from "vitest";
+
+function activity() {
+	const module = { exports: {} };
+	runInNewContext(readFileSync("plugins/usage-insights/activity.js", "utf8"), {
+		module,
+	});
+	return module.exports as {
+		activityRanges: (
+			today: number,
+			offsetAt: (ms: number) => number,
+		) => { from: number; to: number; zone: string }[];
+		localDay: (milliseconds: number, offsetSeconds: number) => number;
+		calendar: (
+			today: number,
+			rows: { date: string; steps: number }[] | null,
+		) => { date: string; level: number; label: string; month: string }[];
+	};
+}
+
+it("показывает 365 дней, отделяет месяцы и считает шаги, включая несколько за день", () => {
+	const today = Date.UTC(2024, 2, 1) / 86400000;
+	const days = activity().calendar(today, [
+		{ date: "2024-02-29", steps: 8 },
+		{ date: "2024-02-29", steps: 2 },
+		{ date: "2024-01-01", steps: 1 },
+		{ date: "2023-12-31", steps: 100 },
+		{ date: "2024-03-01", steps: 1000 },
+	]);
+	expect(days).toHaveLength(365);
+	expect(days[0]).toMatchObject({ date: "2023-03-03", level: 0 });
+	expect(days.slice(-2)).toMatchObject([
+		{ label: "29.02.2024\n10 model steps", level: 2 },
+		{ date: "2024-03-01", level: 4, month: "Mar" },
+	]);
+	expect(days.find((day) => day.date === "2023-12-31")?.level).toBe(3);
+	expect(days.find((day) => day.date === "2024-01-01")).toMatchObject({
+		level: 1,
+		month: "Jan",
+	});
+	const partial = activity().calendar(today, null);
+	expect(partial[0].level).toBe(-1);
+	expect(partial.at(-1)?.label).toBe("01.03.2024\nmodel steps unavailable");
+});
+
+it("сохраняет местный день при смене смещения и меняет его в полночь", () => {
+	const { localDay } = activity();
+	const day = Date.UTC(2024, 2, 31) / 86400000;
+	expect(localDay(Date.UTC(2024, 2, 30, 23), 3600)).toBe(day);
+	expect(localDay(Date.UTC(2024, 2, 31, 1), 7200)).toBe(day);
+	expect(localDay(Date.UTC(2024, 2, 31, 22), 7200)).toBe(day + 1);
+});
+
+it("рисует отдельные подписи месяцев, точные подсказки и исходную палитру", () => {
+	const module = { exports: {} };
+	const boxes: { label?: string; help?: string; fill?: string }[] = [];
+	const labels: string[] = [];
+	const ui = {
+		box(props: (typeof boxes)[number]) {
+			boxes.push(props);
+		},
+		text(label: string) {
+			if (label) labels.push(label);
+		},
+		col() {},
+		row() {},
+		hex: (color: string) => color,
+	};
+	runInNewContext(readFileSync("plugins/usage-insights/view.js", "utf8"), {
+		module,
+		require: (id: string) => (id === "./activity" ? activity() : ui),
+	});
+	const { calendarView } = module.exports as {
+		calendarView: (
+			today: number,
+			rows: { date: string; steps: number }[],
+		) => void;
+	};
+	calendarView(
+		Date.UTC(2024, 2, 1) / 86400000,
+		[1, 10, 100, 1000].map((steps, index) => ({
+			date: `2024-02-2${index}`,
+			steps,
+		})),
+	);
+	expect(labels.filter((s) => /^(Jan|Feb|Mar)$/.test(s)).slice(-3)).toEqual([
+		"Jan",
+		"Feb",
+		"Mar",
+	]);
+	expect(
+		boxes
+			.filter((box) => /^2[0-3]\.02\.2024/.test(box.help ?? ""))
+			.slice(0, 4)
+			.map((box) => box.fill),
+	).toEqual(["#9be9a8", "#40c463", "#30a14e", "#216e39"]);
+	expect(boxes.filter((b) => b.help).at(-1)?.help).toBe(
+		"01.03.2024\n0 model steps",
+	);
+
+	labels.length = 0;
+	boxes.length = 0;
+	calendarView(Date.UTC(2025, 8, 29) / 86400000, []);
+	expect(labels.filter((s) => /^(Sep|Oct)$/.test(s))[0]).toBe("Oct");
+	expect(labels).toContain("Less");
+	expect(labels).toContain("More");
+	expect(boxes.filter((box) => box.help)).toHaveLength(365);
+	expect(boxes.find((b) => b.help)).toMatchObject({ w: 12, h: 12 });
+	expect(boxes[0].help).toBeUndefined();
+	expect(boxes[1].help).toBe("30.09.2024\n0 model steps");
+	expect(boxes[2].help).toBe("01.10.2024\n0 model steps");
+	expect(boxes.filter((b) => b.help).at(-1)?.help).toBe(
+		"29.09.2025\n0 model steps",
+	);
+});
+
+it("зарегистрированная панель читает историю проекта и показывает десять шагов одной сессии", async () => {
+	const boxes: { help?: string; fill?: string; onPress?: () => void }[] = [];
+	const session = {
+		id: "fixture-session",
+		projectId: "fixture-project",
+		serverId: "fixture-server",
+	};
+	const cells: string[] = [];
+	const steps = [
+		{ input: 10, cost: 0.125 },
+		{ input: 90, cost: 0.375 },
+	];
+	let available = true;
+	let quotaState = "ready";
+	const bounds: number[] = [];
+	const revisions: number[] = [];
+	const routed: object[] = [];
+	const tokens = {
+		input: 1,
+		output: 2,
+		reasoning: 0,
+		cache: { read: 3, write: 0 },
+	};
+	let language = "en";
+	const catalogs: Record<string, Record<string, string>> = {};
+	for (const locale of ["ru", "en"])
+		catalogs[locale] = JSON.parse(
+			readFileSync(`plugins/usage-insights/locales/${locale}.json`, "utf8"),
+		);
+	let selectPeriod!: (e: { value: string }) => void;
+	const sessionLinks = new Map<string, () => void>();
+	const buttons = new Map<string, () => void>();
+	const opens: object[] = [];
+	const commands = new Map<string, (arg?: string) => void>();
+	let render!: (view: object, props: object) => unknown;
+	const ui = {
+		select(props: {
+			onChange: typeof selectPeriod;
+			options: { label: string }[];
+		}) {
+			selectPeriod = props.onChange;
+			expect(Array.from(props.options, (x) => x.label)).toEqual(
+				["Today", "Last 7 days", "Last 30 days", "This month"].map(
+					(k) => catalogs[language][k],
+				),
+			);
+		},
+		row() {},
+		col() {},
+		divider() {},
+		button(props: { text: string; onPress: () => void }) {
+			buttons.set(props.text, props.onPress);
+		},
+		text(value: string) {
+			cells.push(value);
+		},
+		hex: (c: string) => c,
+		icon: () => null,
+		box(props: {
+			help?: string;
+			label?: string;
+			role?: string;
+			onPress?: () => void;
+		}) {
+			if (props.role === "link" && props.label && props.onPress)
+				sessionLinks.set(props.label, props.onPress);
+			boxes.push(props);
+		},
+	};
+	let confirm = false;
+	const calls: object[] = [];
+	const alerts: string[] = [];
+	const services = {
+		Dialog: {
+			ConfirmAsync: async () => confirm,
+			AlertAsync: async (p: { body: string }) => alerts.push(p.body),
+		},
+		Tabs: { Open: (target: object) => routed.push(target) },
+		I18n: {
+			Locale: () => ({ id: language }),
+			Has: (k: string) => Object.hasOwn(catalogs[language], k),
+			T: (key: string, args: Record<string, unknown> = {}) =>
+				catalogs[language][key].replace(/{{(\w+)}}/g, (_, k) =>
+					String(args[k]),
+				),
+			Date: (at: number, format: string) =>
+				format === "dateTime" ? String(at) : "fixture date",
+		},
+		Layout: { OpenPanel: (_id: string, opts: object) => opens.push(opts) },
+		Sessions: {
+			Routed: () => session,
+			Get: () => session,
+			List: () => [session],
+		},
+		System: { Now: () => Date.UTC(2024, 2, 1, 12), UtcOffset: () => 0 },
+		Server: {
+			RpcAsync: async (_id: string, method: string, input: object) => {
+				if (method === "applyReset") {
+					calls.push(input);
+					return { ok: true, json: { output: "applied" } };
+				}
+				return {
+					ok: true,
+					json: {
+						output: [
+							{
+								providerID: "openai",
+								account: "fixture",
+								rows: [],
+								resetCredits: { availableCount: 0, entries: [] },
+							},
+							{
+								providerID: "openai",
+								account: "with credit",
+								rows: [],
+								resetCredits: {
+									availableCount: 1,
+									connectionId: "conn",
+									accountId: "acc",
+									entries: [{ id: "sample", expiresAt: 0 }],
+								},
+							},
+							{
+								providerID: "cursor",
+								account: "second",
+								rows: [
+									{
+										label: "Cursor Models",
+										window: "Monthly",
+										usedPercent: 97.85,
+										remaining: 2.15238095,
+										unit: "percent",
+									},
+								],
+							},
+						],
+					},
+				};
+			},
+			EncodeUri: encodeURIComponent,
+			Resource(path: string, _rev: number, _items: boolean, options: object) {
+				const url = new URL(path, "https://fixture.invalid");
+				if (url.pathname === "/api/session")
+					return {
+						status: "ready",
+						json: {
+							cursor: { next: null },
+							data: [
+								{
+									id: "other",
+									title: "Other session",
+									time: {
+										created: Date.UTC(2024, 1, 29),
+										updated: Date.UTC(2024, 1, 29, 12),
+									},
+									tokens,
+									cost: 0.25,
+								},
+								{
+									id: "middle",
+									title: "Middle session",
+									time: {
+										created: Date.UTC(2024, 1, 29),
+										updated: Date.UTC(2024, 1, 29, 14),
+									},
+									tokens,
+									cost: 0.1,
+								},
+								{
+									id: "idle",
+									parentID: "other",
+									time: {
+										created: Date.UTC(2024, 1, 29),
+										updated: Date.UTC(2024, 1, 29, 16),
+									},
+									cost: 0,
+								},
+							],
+						},
+					};
+				if (url.pathname === "/api/provider")
+					return {
+						status: "ready",
+						json: {
+							data: [{ id: "p", name: "Other provider", integrationID: "i" }],
+						},
+					};
+				if (url.pathname === "/api/integration")
+					return {
+						status: "ready",
+						json: {
+							data: [
+								{ id: "i", connections: [{ status: { status: "connected" } }] },
+							],
+						},
+					};
+				if (url.pathname === "/api/session/fixture-session/message")
+					return {
+						status: "ready",
+						json: {
+							data: [
+								{
+									type: "assistant",
+									time: { created: Date.UTC(2024, 1, 29, 12) },
+									tokens: {
+										input: 100,
+										output: 5,
+										reasoning: 1,
+										cache: { read: 2, write: 3 },
+									},
+									cost: 0.5,
+								},
+							],
+						},
+					};
+				if (url.pathname === "/api/session/fixture-session")
+					return {
+						status: "ready",
+						json: {
+							data: {
+								title: "Fixture",
+								cost: steps.reduce((sum, s) => sum + s.cost, 0),
+								tokens: {
+									input: steps.reduce((sum, s) => sum + s.input, 0),
+									output: 5,
+									reasoning: 1,
+									cache: { read: 2, write: 3 },
+								},
+							},
+						},
+					};
+				if (
+					url.pathname === "/api/experimental/usage/limits" &&
+					quotaState !== "ready"
+				)
+					return quotaState === "signed-out"
+						? { status: "ready", json: { data: null } }
+						: quotaState === "empty"
+							? {
+									status: "ready",
+									json: { data: { workspace: {}, budgets: [] } },
+								}
+							: { status: quotaState };
+				if (url.pathname === "/api/experimental/usage/limits")
+					return {
+						status: "ready",
+						json: {
+							data: {
+								workspace: "fixture",
+								budgets: [{ limit: 20, spent: 5 }],
+								go: {
+									weekly: { percent: 79, resetsAt: Date.UTC(2024, 2, 2) },
+									monthly: { percent: 100 },
+									rolling: { percent: 85, resetsAt: Date.UTC(2024, 2, 1, 13) },
+								},
+							},
+						},
+					};
+				if (url.pathname !== "/api/experimental/session/stats")
+					return { status: "loading" };
+				expect(url.pathname).toBe("/api/experimental/session/stats");
+				if (url.searchParams.get("project") !== null)
+					expect(url.searchParams.get("project")).toBe(session.projectId);
+				expect(options).toEqual({ server: session.serverId });
+				bounds.push(Number(url.searchParams.get("from")));
+				revisions.push(_rev);
+				return available
+					? {
+							status: "ready",
+							generation: 1,
+							json: {
+								data: {
+									range: {
+										from: Number(url.searchParams.get("from")),
+										to: Number(url.searchParams.get("to")),
+									},
+									models: [
+										{
+											model: { providerID: "P", id: "model", variant: "high" },
+											tokens,
+											cost: 0.25,
+											steps: 2,
+										},
+										{
+											model: { providerID: "Q", id: "second" },
+											tokens,
+											cost: 0.25,
+											steps: 2,
+										},
+									],
+									activity: [{ date: "2024-03-01", steps: 10 }],
+									steps: 10,
+								},
+							},
+						}
+					: { status: "error", generation: 2 };
+			},
+		},
+	};
+	const ctx = {
+		GetService: (name: keyof typeof services) => services[name],
+		CreateSignal: () => ({ Fire() {} }),
+		BindHotState() {},
+		AddCommand(spec: { id: string; run: (arg?: string) => void }) {
+			commands.set(spec.id, spec.run);
+		},
+		AddDialog() {},
+		AddSlot() {
+			return { Refresh() {} };
+		},
+		AddPanel(panel: { render: typeof render }) {
+			render = panel.render;
+		},
+	};
+	function load(id: string): unknown {
+		if (id === "@opencode/plugin")
+			return { defineWindow: (fn: (ctx: object) => void) => fn(ctx) };
+		if (id === "@opencode/ui") return ui;
+		const module = { exports: {} };
+		runInNewContext(readFileSync(`plugins/usage-insights/${id}.js`, "utf8"), {
+			module,
+			require: load,
+			Intl: undefined,
+		});
+		return module.exports;
+	}
+	load("init");
+	const view = {
+		Handler: (fn: unknown) => fn,
+		Memo: (_k: string, _v: unknown, fn: () => unknown) => fn(),
+	};
+	const props = { directory: "/fixture", sessionId: session.id, width: 620 };
+	commands.get("view")?.("30d");
+	commands.get("view")?.("30d");
+	expect(opens).toEqual(
+		Array(2).fill({ sessionId: session.id, mode: "select", pane: "side" }),
+	);
+	render(view, props);
+	await Promise.resolve();
+	render(view, props);
+	expect(cells).toContain("OpenAI (Codex) · fixture");
+	expect(cells).toContain("0 available");
+	expect(cells.some((cell) => cell.includes("% used"))).toBe(true);
+	expect(cells).toContain("Cursor · second");
+	expect(
+		[...buttons.keys()].filter((k) =>
+			["Activity", "Sessions", "Providers"].includes(k),
+		),
+	).toEqual(["Providers", "Sessions", "Activity"]);
+	expect(cells).toEqual(
+		expect.arrayContaining([
+			"Today",
+			"Yesterday",
+			"Usage Trend",
+			"Last 30 days",
+		]),
+	);
+	expect
+		.soft(boxes.map((box) => box.fill))
+		.toEqual(expect.arrayContaining(["#2d9c56", "#d59908", "#e54545"]));
+	expect(cells).toContain("Other provider");
+	expect(cells).toContain("Quota not available");
+	buttons.get("Providers")?.();
+	for (const [state, text] of [
+		["error", "Could not load OpenCode limits. Try Refresh."],
+		["empty", "No Go or Console quota data available."],
+		["signed-out", "No Go or Console quota data available."],
+	]) {
+		quotaState = state;
+		cells.length = 0;
+		render(view, props);
+		expect(cells).toContain(text);
+	}
+	buttons.get("Sessions")?.();
+	render(view, props);
+	expect
+		.soft(
+			[...sessionLinks.keys()].filter((name) =>
+				["Other session", "Middle session"].includes(name),
+			),
+		)
+		.toEqual(["Middle session", "Other session"]);
+	expect.soft(cells).toContain("fixture date 12:00");
+	sessionLinks.get("Other session")?.();
+	expect(routed).toEqual([{ server: session.serverId, sessionId: "other" }]);
+	selectPeriod({ value: "today" });
+	cells.length = 0;
+	render(view, props);
+	expect(cells).toContain("No session usage in this period.");
+	selectPeriod({ value: "7d" });
+	render(view, props);
+	buttons.get("Sessions")?.();
+	cells.length = 0;
+	render(view, props);
+	expect(cells).toEqual(
+		expect.arrayContaining([
+			"Tokens",
+			"Cached",
+			"Cost",
+			"Updated",
+			"Middle session",
+			"Other session",
+		]),
+	);
+	buttons.get("Activity")?.();
+	render(view, props);
+	expect(boxes.filter((b) => b.help).at(-1)).toMatchObject({ w: 10, h: 10 });
+	expect(cells).toEqual(
+		expect.arrayContaining(["Last 365 days", "Active days", "Model steps"]),
+	);
+	expect(boxes.filter((b) => b.help).at(-1)?.help).toBe(
+		"01.03.2024\n10 model steps",
+	);
+	expect(boxes.filter((b) => b.help).at(-2)?.help).toBe(
+		"29.02.2024\n0 model steps",
+	);
+	const firstDay = boxes.filter((box) => box.help)[0];
+	expect(firstDay?.onPress).toBeTypeOf("function");
+	firstDay?.onPress?.();
+	cells.length = 0;
+	render(view, props);
+	expect(cells).not.toContain(firstDay?.help);
+	available = false;
+	render(view, props);
+	expect(boxes.filter((b) => b.help).at(-1)?.help).toBe(
+		"01.03.2024\nmodel steps unavailable",
+	);
+	await buttons.get("Use reset")?.();
+	expect(calls).toHaveLength(0);
+	confirm = true;
+	await buttons.get("Use reset")?.();
+	expect(calls).toEqual([
+		{ connectionId: "conn", accountId: "acc", creditId: "sample" },
+	]);
+	expect(alerts).toEqual(["Reset applied."]);
+	language = "ru";
+	cells.length = 0;
+	render(view, props);
+	expect(cells).toContain("Последние 365 дней");
+	expect(buttons.has("Провайдеры")).toBe(true);
+});
+
+it("разбивает статистику без пропусков на границе смены смещения", () => {
+	const today = Date.UTC(2024, 2, 31) / 86400000;
+	const transition = Date.UTC(2024, 2, 31, 1);
+	const ranges = activity().activityRanges(today, (ms) =>
+		ms < transition ? 3600 : 7200,
+	);
+	expect(ranges).toEqual([
+		{
+			from: (today - 364) * 86400000 - 3600000,
+			to: transition,
+			zone: "+01:00",
+		},
+		{ from: transition, to: Date.UTC(2024, 2, 31, 22), zone: "+02:00" },
+	]);
+});
+
+it("рисует квоту полосой с процентом и меткой", () => {
+	const boxes: { w?: unknown; h?: number; fill?: unknown }[] = [];
+	const labels: string[] = [];
+	const ui = {
+		col: (_props: unknown, children: unknown[]) => children,
+		row: (_props: unknown, children: unknown[]) => children,
+		text: (value: string) => {
+			labels.push(value);
+			return value;
+		},
+		box: (props: { w?: unknown; h?: number; fill?: unknown }) => {
+			boxes.push(props);
+			return props;
+		},
+		hex: (color: string) => color,
+	};
+	const module = { exports: {} };
+	runInNewContext(readFileSync("plugins/usage-insights/view.js", "utf8"), {
+		module,
+		require: () => ui,
+	});
+	const { quotaBar, loadingBar } = module.exports as {
+		quotaBar: (label: string, percent: number, reset: string) => unknown;
+		loadingBar: (label: string) => unknown;
+	};
+	quotaBar("Codex", 60, "tomorrow");
+	expect(labels.some((label) => label.includes("60%"))).toBe(true);
+	expect(boxes.some((box) => box.w === "60%")).toBe(true);
+	loadingBar("Loading quotas…");
+	expect(boxes.some((box) => typeof box.w === "number" && box.h === 4)).toBe(
+		true,
+	);
+});
+
+it("выбирает для сброса ближайшую дату, а без даты - последней", () => {
+	const ui = {
+		col: () => null,
+		row: () => null,
+		text: () => null,
+		box: () => null,
+		hex: (c: string) => c,
+	};
+	const module = { exports: {} };
+	runInNewContext(readFileSync("plugins/usage-insights/view.js", "utf8"), {
+		module,
+		require: () => ui,
+	});
+	const { nearestCredit } = module.exports as {
+		nearestCredit: (
+			entries: { id?: string; expiresAt: number }[],
+			now: number,
+		) => { id?: string } | undefined;
+	};
+	expect(
+		nearestCredit(
+			[
+				{ id: "later", expiresAt: 300 },
+				{ id: "soon", expiresAt: 100 },
+				{ id: "none", expiresAt: 0 },
+			],
+			50,
+		)?.id,
+	).toBe("soon");
+	expect(nearestCredit([{ id: "expired", expiresAt: 10 }], 50)).toBeUndefined();
+});
+
+type RuneNode = {
+	type: string;
+	props: Record<string, unknown>;
+	children: RuneNode[];
+	value?: string;
+};
+
+function runeNode(
+	type: string,
+	props: Record<string, unknown> = {},
+	children: unknown[] = [],
+	value?: string,
+): RuneNode {
+	return {
+		type,
+		props,
+		children: children.filter(
+			(child): child is RuneNode =>
+				typeof child === "object" && child !== null && "type" in child,
+		),
+		...(value === undefined ? {} : { value }),
+	};
+}
+
+function walk(node: RuneNode, visit: (current: RuneNode) => void) {
+	visit(node);
+	for (const child of node.children) walk(child, visit);
+}
+
+function textValues(node: RuneNode): string[] {
+	const values: string[] = [];
+	walk(node, (current) => {
+		if (current.type === "text" && current.value !== undefined)
+			values.push(current.value);
+		else if (
+			current.type === "button" &&
+			typeof current.props.text === "string"
+		)
+			values.push(current.props.text);
+	});
+	return values;
+}
+
+function firstText(node: RuneNode): string {
+	return textValues(node)[0] ?? "";
+}
+
+function cards(node: RuneNode): RuneNode[] {
+	const found: RuneNode[] = [];
+	walk(node, (current) => {
+		if (
+			current.type === "col" &&
+			current.props.radius === 8 &&
+			current.props.fill === "surface-1"
+		)
+			found.push(current);
+	});
+	return found;
+}
+
+function bars(card: RuneNode): string[] {
+	return textValues(card).filter((value) =>
+		/ · \d+% (used|использовано)$/.test(value),
+	);
+}
+
+function hasDate(card: RuneNode, at: number): boolean {
+	return textValues(card).some((value) => value.startsWith("D" + at + " "));
+}
+
+function quotaRow(label: string, usedPercent: number, resetsAt: number) {
+	return {
+		label,
+		window: usedPercent === 16 ? "7d" : "5h",
+		usedPercent,
+		remaining: 100 - usedPercent,
+		unit: "percent",
+		resetsAt,
+	};
+}
+
+function openaiAccount(
+	account: string,
+	connectionId: string,
+	accountId: string,
+	rows: unknown[],
+	resetCredits?: unknown,
+) {
+	return {
+		providerID: "openai",
+		account,
+		connectionId,
+		accountId,
+		rows,
+		...(resetCredits ? { resetCredits } : {}),
+	};
+}
+
+function createRuneProviders(options: {
+	quotas: Record<string, unknown>[];
+	language?: "en" | "ru";
+	now?: number;
+}) {
+	const session = {
+		id: "fixture-session",
+		projectId: "fixture-project",
+		serverId: "fixture-server",
+	};
+	const now = options.now ?? Date.UTC(2026, 11, 10, 12);
+	const language = options.language ?? "en";
+	const catalogs: Record<string, Record<string, string>> = {};
+	for (const locale of ["ru", "en"])
+		catalogs[locale] = JSON.parse(
+			readFileSync(
+				"plugins/usage-insights/locales/" + locale + ".json",
+				"utf8",
+			),
+		);
+	const ui = {
+		row(props: Record<string, unknown>, children: unknown[] = []) {
+			return runeNode("row", props, children);
+		},
+		col(props: Record<string, unknown>, children: unknown[] = []) {
+			return runeNode("col", props, children);
+		},
+		text(value: string, props: Record<string, unknown> = {}) {
+			return runeNode("text", props, [], String(value));
+		},
+		box(props: Record<string, unknown>, children: unknown[] = []) {
+			return runeNode("box", props, children);
+		},
+		button(props: Record<string, unknown>) {
+			return runeNode("button", props);
+		},
+		select(props: Record<string, unknown>) {
+			return runeNode("select", props);
+		},
+		icon(id: string, props: Record<string, unknown> = {}) {
+			return runeNode("icon", { ...props, id });
+		},
+		divider() {
+			return runeNode("divider");
+		},
+		hex(color: string) {
+			return color;
+		},
+	};
+	const services = {
+		Server: {
+			async RequestAsync(_method: string, path: string) {
+				const page = this.Resource(path);
+				return { ok: page.status === "ready", json: page.json };
+			},
+			RpcAsync: async (_id: string, method: string) => {
+				if (method === "applyReset")
+					return { ok: true, json: { output: "applied" } };
+				return { ok: true, json: { output: options.quotas } };
+			},
+			EncodeUri: (value: string) => encodeURIComponent(value),
+			Resource(path: string) {
+				const url = new URL(path, "https://fixture.invalid");
+				if (url.pathname === "/api/experimental/usage/limits")
+					return { status: "ready", json: { data: {} } };
+				if (url.pathname === "/api/session")
+					return {
+						status: "ready",
+						json: {
+							cursor: { next: null },
+							data: [
+								{
+									id: "s",
+									time: { created: now - 1000, updated: now },
+									tokens: {
+										input: 54,
+										output: 0,
+										reasoning: 0,
+										cache: { read: 0, write: 0 },
+									},
+									cost: 0,
+								},
+							],
+						},
+					};
+				if (url.pathname === "/api/session/s/message")
+					return {
+						status: "ready",
+						json: {
+							cursor: { next: null },
+							data:
+								url.searchParams.get("type") === "assistant"
+									? ["conn-aaaaaa", "conn-bbbbbb", undefined].map(
+											(credentialID, i) => ({
+												credentialID,
+												time: { created: now - 500 },
+												model: { providerID: "openai", id: "gpt" },
+												tokens: {
+													input: 17 + i,
+													output: 0,
+													reasoning: 0,
+													cache: { read: 0, write: 0 },
+												},
+											}),
+										)
+									: [],
+						},
+					};
+				if (url.pathname === "/api/model")
+					return { status: "ready", json: { data: [] } };
+				if (url.pathname === "/api/provider")
+					return { status: "ready", json: { data: [] } };
+				if (url.pathname === "/api/integration")
+					return { status: "ready", json: { data: [] } };
+				if (url.pathname === "/api/experimental/session/stats")
+					return {
+						status: "ready",
+						json: {
+							data: {
+								models: [
+									{
+										model: { providerID: "openai", id: "gpt" },
+										tokens: {
+											input: 10,
+											output: 5,
+											reasoning: 0,
+											cache: { read: 2, write: 0 },
+										},
+										cost: 0.25,
+										steps: 2,
+									},
+									{
+										model: { providerID: "cursor", id: "composer" },
+										tokens: {
+											input: 4,
+											output: 1,
+											reasoning: 0,
+											cache: { read: 1, write: 0 },
+										},
+										cost: 0.1,
+										steps: 1,
+									},
+								],
+							},
+						},
+					};
+				if (url.pathname === "/api/session/" + session.id)
+					return { status: "ready", json: { data: { title: "Fixture" } } };
+				return { status: "loading" };
+			},
+		},
+		Servers: { Current: () => session.serverId },
+		Sessions: {
+			Routed: () => session,
+			Get: () => session,
+			List: () => [session],
+		},
+		Composer: { Directory: () => "/fixture" },
+		System: { Now: () => now, UtcOffset: () => 0 },
+		Dialog: {
+			ConfirmAsync: async () => false,
+			AlertAsync: async () => {},
+		},
+		Tabs: { Open: () => {} },
+		Layout: { OpenPanel: () => {} },
+		I18n: {
+			Locale: () => ({ id: language }),
+			Has: (key: string) => Object.hasOwn(catalogs[language], key),
+			T: (key: string, args: Record<string, unknown> = {}) => {
+				const value = catalogs[language][key];
+				if (value === undefined) throw new Error("missing locale key: " + key);
+				return value.replace(/{{(\w+)}}/g, (_match, name) =>
+					String(args[name]),
+				);
+			},
+			Date: (at: number, format: string) =>
+				format === "monthDayYear" ? "D" + at : "T" + at,
+		},
+	};
+	let render: ((view: unknown, props: unknown) => RuneNode) | undefined;
+	const ctx = {
+		GetService: (name: keyof typeof services) => services[name],
+		CreateSignal: () => ({ Fire() {} }),
+		BindHotState() {},
+		AddSlot: () => ({ Refresh() {} }),
+		AddPanel(panel: { render: (view: unknown, props: unknown) => RuneNode }) {
+			render = panel.render;
+		},
+		AddDialog() {},
+		AddCommand() {},
+	};
+	function load(id: string): unknown {
+		if (id === "@opencode/plugin")
+			return { defineWindow: (fn: (context: unknown) => void) => fn(ctx) };
+		if (id === "@opencode/ui") return ui;
+		const module = { exports: {} as Record<string, unknown> };
+		runInNewContext(
+			readFileSync("plugins/usage-insights/" + id + ".js", "utf8"),
+			{ module, require: load, Intl: undefined },
+		);
+		return module.exports;
+	}
+	load("init");
+	const view = {
+		Handler: (fn: unknown) => fn,
+		Memo: (_key: string, _value: unknown, fn: () => unknown) => fn(),
+	};
+	const props = { directory: "/fixture", sessionId: session.id, width: 620 };
+	async function draw() {
+		if (!render) throw new Error("My usage panel is not registered");
+		render(view, props);
+		await Promise.resolve();
+		await Promise.resolve();
+		render(view, props);
+		await new Promise((resolve) => setImmediate(resolve));
+		return render(view, props);
+	}
+	return { draw };
+}
+
+it("показывает итоги провайдера в карточках Codex и не смешивает окна двух аккаунтов", async () => {
+	const resetA = Date.UTC(2026, 11, 13);
+	const resetB1 = Date.UTC(2026, 11, 10);
+	const resetB2 = Date.UTC(2026, 11, 17);
+	const { draw } = createRuneProviders({
+		now: Date.UTC(2026, 11, 9, 12),
+		quotas: [
+			openaiAccount(
+				"gpt20@cpeople.team",
+				"conn-aaaaaa",
+				"acct-a",
+				[quotaRow("Codex", 100, resetA)],
+				{
+					availableCount: 0,
+					connectionId: "conn-aaaaaa",
+					accountId: "acct-a",
+					entries: [],
+				},
+			),
+			openaiAccount(
+				"chatgpt@cpeople.team",
+				"conn-bbbbbb",
+				"acct-b",
+				[quotaRow("Codex", 100, resetB1), quotaRow("Codex", 16, resetB2)],
+				{
+					availableCount: 1,
+					connectionId: "conn-bbbbbb",
+					accountId: "acct-b",
+					entries: [{ id: "credit", expiresAt: Date.UTC(2100, 0, 1) }],
+				},
+			),
+		],
+	});
+	const found = cards(await draw());
+	expect(found.map(firstText)).toEqual([
+		"OpenAI (Codex) · gpt20@cpeople.team",
+		"OpenAI (Codex) · chatgpt@cpeople.team",
+	]);
+	for (const [index, card] of found.entries()) {
+		const values = textValues(card);
+		expect(values).not.toContain(
+			"Only usage with a matching credential ID is included.",
+		);
+		expect(values).toContain("Today");
+		expect(values.some((value) => value.includes(`${17 + index} tokens`))).toBe(
+			true,
+		);
+	}
+	expect(bars(found[0])).toEqual(["Codex · 100% used"]);
+	expect(bars(found[1])).toEqual(["Codex · 100% used", "Codex · 16% used"]);
+	expect(hasDate(found[0], resetA)).toBe(true);
+	expect(hasDate(found[0], resetB1)).toBe(false);
+	expect(hasDate(found[1], resetB1)).toBe(true);
+	expect(hasDate(found[1], resetB2)).toBe(true);
+	expect(textValues(found[0])).toContain("0 available");
+	expect(textValues(found[0])).not.toContain("Use reset");
+	expect(textValues(found[1])).toContain("1 available");
+	expect(textValues(found[1])).toContain("Use reset");
+});
+
+it("различает одинаковые метки аккаунтов по connectionId", async () => {
+	const first = Date.UTC(2026, 11, 11);
+	const second = Date.UTC(2026, 11, 12);
+	const { draw } = createRuneProviders({
+		quotas: [
+			openaiAccount("same", "conn-111111", "acct-1", [
+				quotaRow("Codex", 11, first),
+			]),
+			openaiAccount("same", "conn-222222", "acct-2", [
+				quotaRow("Codex", 22, second),
+			]),
+		],
+	});
+	const found = cards(await draw());
+	expect(found.map(firstText)).toEqual([
+		"OpenAI (Codex) · same · Account #111111",
+		"OpenAI (Codex) · same · Account #222222",
+	]);
+	expect(bars(found[0])).toEqual(["Codex · 11% used"]);
+	expect(bars(found[1])).toEqual(["Codex · 22% used"]);
+	expect(hasDate(found[0], first)).toBe(true);
+	expect(hasDate(found[0], second)).toBe(false);
+	expect(hasDate(found[1], second)).toBe(true);
+});
+
+it("читает прежние квоты без идентификаторов connection", async () => {
+	const first = Date.UTC(2026, 11, 11);
+	const second = Date.UTC(2026, 11, 12);
+	const { draw } = createRuneProviders({
+		quotas: [
+			{
+				providerID: "openai",
+				account: "same",
+				rows: [quotaRow("Codex", 11, first)],
+			},
+			{
+				providerID: "openai",
+				account: "same",
+				rows: [quotaRow("Codex", 22, second)],
+			},
+		],
+	});
+	const found = cards(await draw());
+	expect(found.map(firstText)).toEqual([
+		"OpenAI (Codex) · same · Account #1",
+		"OpenAI (Codex) · same · Account #2",
+	]);
+	expect(bars(found[0])).toEqual(["Codex · 11% used"]);
+	expect(bars(found[1])).toEqual(["Codex · 22% used"]);
+});
+
+it("не показывает сбросы другого аккаунта при двух записях Codex", async () => {
+	const reset = Date.UTC(2026, 11, 17);
+	const { draw } = createRuneProviders({
+		quotas: [
+			openaiAccount(
+				"first",
+				"conn-a",
+				"acct-a",
+				[quotaRow("Codex", 11, reset)],
+				{
+					availableCount: 1,
+					connectionId: "conn-other",
+					accountId: "acct-b",
+					entries: [{ id: "credit", expiresAt: Date.UTC(2100, 0, 1) }],
+				},
+			),
+			openaiAccount(
+				"second",
+				"conn-b",
+				"acct-b",
+				[quotaRow("Codex", 22, reset)],
+				{
+					availableCount: 1,
+					connectionId: "conn-b",
+					accountId: "acct-b",
+					entries: [{ id: "credit", expiresAt: Date.UTC(2100, 0, 1) }],
+				},
+			),
+		],
+	});
+	const found = cards(await draw());
+	expect(textValues(found[0])).toContain(
+		"Reset data belongs to another account. Try Refresh.",
+	);
+	expect(textValues(found[0])).not.toContain("1 available");
+	expect(textValues(found[0])).not.toContain("Use reset");
+	expect(textValues(found[1])).toContain("1 available");
+	expect(textValues(found[1])).toContain("Use reset");
+});
+
+it("сохраняет раскладку одного аккаунта и Cursor", async () => {
+	const { draw } = createRuneProviders({
+		quotas: [
+			openaiAccount(
+				"solo",
+				"conn-solo",
+				"acct-solo",
+				[quotaRow("Codex", 42, Date.UTC(2026, 11, 17))],
+				{
+					availableCount: 0,
+					connectionId: "conn-solo",
+					accountId: "acct-solo",
+					entries: [],
+				},
+			),
+			{
+				providerID: "cursor",
+				account: "cursor-user",
+				connectionId: "conn-cursor",
+				rows: [
+					{
+						label: "Cursor Models",
+						window: "Monthly",
+						usedPercent: 97.85,
+						remaining: 2.15,
+						unit: "percent",
+						resetsAt: Date.UTC(2026, 11, 31),
+					},
+				],
+			},
+		],
+	});
+	const found = cards(await draw());
+	expect(found.map(firstText)).toEqual([
+		"OpenAI (Codex) · solo",
+		"Cursor · cursor-user",
+	]);
+	for (const card of found) {
+		expect(textValues(card)).not.toContain("Provider total");
+	}
+	expect(bars(found[0])).toEqual(["Codex · 42% used"]);
+	expect(bars(found[1])).toEqual(["Cursor Models · 98% used"]);
+});
+
+it.each(["en", "ru"])(
+	"переводит подпись общих итогов провайдера на язык %s",
+	async (language) => {
+		const { draw } = createRuneProviders({
+			language: language as "en" | "ru",
+			quotas: [
+				openaiAccount("first", "conn-a", "acct-a", [
+					quotaRow("Codex", 100, Date.UTC(2026, 11, 10)),
+				]),
+				openaiAccount("second", "conn-b", "acct-b", [
+					quotaRow("Codex", 16, Date.UTC(2026, 11, 17)),
+				]),
+			],
+		});
+		const found = cards(await draw());
+		const note =
+			language === "en"
+				? "Only usage with a matching credential ID is included."
+				: "Учтён только расход с ID этого подключения.";
+		const used = language === "en" ? "used" : "использовано";
+		expect(found).toHaveLength(2);
+		expect(textValues(found[0])).not.toContain(note);
+		expect(bars(found[0])[0]).toBe("Codex · 100% " + used);
+	},
+);

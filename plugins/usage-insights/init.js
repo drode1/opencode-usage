@@ -1,0 +1,1067 @@
+const plugin = require("@opencode/plugin");
+const ui = require("@opencode/ui");
+const { localizedViews } = require("./view");
+
+const tabs = ["Providers", "Sessions", "Activity"];
+const { calendar, localDay, activityRanges } = require("./activity");
+
+function readPages(resource, encode, path) {
+	const rows = [];
+	const seen = new Set();
+	let cursor = "";
+	do {
+		const page = resource(
+			path + (cursor ? `&cursor=${encode(cursor)}` : "&order=desc"),
+		);
+		if (
+			page?.status !== "ready" ||
+			!Array.isArray(page.json?.data) ||
+			!page.json.cursor
+		) {
+			return page?.status === "loading"
+				? "Loading session usage…"
+				: "Could not load session usage. Try Refresh.";
+		}
+		rows.push(...page.json.data);
+		cursor = page.json.cursor.next;
+		if (cursor && seen.has(cursor)) {
+			return "Could not load session usage. Try Refresh.";
+		}
+		seen.add(cursor);
+	} while (cursor);
+	return rows;
+}
+
+function sessionRows(resource, encode, project, from, to) {
+	if (!project) return "Project session usage unavailable.";
+	const pages = (path) => readPages(resource, encode, path);
+	const sessions = pages(`/api/session?limit=100&project=${encode(project)}`);
+	if (typeof sessions === "string") return sessions;
+	const parents = new Map(sessions.map((s) => [s.id, s]));
+	const totals = new Map();
+	for (const session of sessions) {
+		if (session.time.created >= to || session.time.updated < from) continue;
+		let root = session;
+		const ancestors = new Set();
+		while (parents.has(root.parentID) && !ancestors.has(root.id)) {
+			ancestors.add(root.id);
+			root = parents.get(root.parentID);
+		}
+		const row = totals.get(root.id) ?? {
+			id: root.id,
+			title: root.title || root.id,
+			updated: 0,
+			tokens: 0,
+			cached: 0,
+			cost: 0,
+		};
+		let hasUsage = false;
+		function add(item) {
+			const t = item.tokens;
+			if (t) {
+				const count = tokenCount(t);
+				if (count) hasUsage = true;
+				row.tokens += count;
+				row.cached += t.cache.read;
+			}
+			if (item.cost) hasUsage = true;
+			row.cost += item.cost ?? 0;
+		}
+		if (session.time.created >= from && session.time.updated < to) add(session);
+		else
+			for (const type of ["assistant", "compaction"]) {
+				const messages = pages(
+					"/api/session/" +
+						encode(session.id) +
+						"/message?limit=50&type=" +
+						type,
+				);
+				if (typeof messages === "string") return messages;
+				for (const m of messages) {
+					const at =
+						type === "assistant"
+							? (m.time.completed ?? m.time.created)
+							: m.time.created;
+					if (
+						m.type === type &&
+						!(type === "compaction" && m.status === "running") &&
+						at >= from &&
+						at < to
+					)
+						add(m);
+				}
+			}
+		if (!hasUsage) continue;
+		row.updated = Math.max(row.updated, session.time.updated);
+		totals.set(row.id, row);
+	}
+	return [...totals.values()]
+		.filter((r) => r.tokens || r.cost)
+		.sort((a, b) => b.updated - a.updated);
+}
+
+function tokenCount(t) {
+	return t.input + t.output + t.reasoning + t.cache.read + t.cache.write;
+}
+
+module.exports = plugin.defineWindow((ctx) => {
+	const server = ctx.GetService("Server");
+	const servers = ctx.GetService("Servers");
+	const sessions = ctx.GetService("Sessions");
+	const composer = ctx.GetService("Composer");
+	const system = ctx.GetService("System");
+	const i18n = ctx.GetService("I18n");
+	const tr = (key, args) => i18n.T(key, args);
+	const {
+		calendarView,
+		cardRows,
+		compactTokens,
+		loadingBar,
+		money,
+		providerIcon,
+		quotaBar,
+		sparkline,
+		usageCard,
+		usageRow,
+		nearestCredit,
+	} = localizedViews(tr);
+	function localTimestamp(at) {
+		const minutes = Math.floor(at / 60000 + system.UtcOffset(at) / 60);
+		const dayMinute = ((minutes % 1440) + 1440) % 1440;
+		const hh = String(Math.floor(dayMinute / 60)).padStart(2, "0");
+		const mm = String(dayMinute % 60).padStart(2, "0");
+		return `${i18n.Date(at, "monthDayYear")} ${hh}:${mm}`;
+	}
+	const sessionTabs = ctx.GetService("Tabs");
+	const layout = ctx.GetService("Layout");
+	const changed = ctx.CreateSignal();
+	let selected = {};
+	const selectedDays = {};
+	let revision = 0;
+	const periods = ["today", "7d", "30d", "month"];
+	const labels = ["Today", "Last 7 days", "Last 30 days", "This month"];
+	let period = "7d";
+	let subscriptions;
+	let resetPending = false;
+	function quotas(owner, directory, now) {
+		const key = JSON.stringify([owner, directory, revision]);
+		if (subscriptions?.key === key && now - subscriptions.at < 300000)
+			return subscriptions;
+		const entry = { key, at: now, rows: undefined, failed: false };
+		subscriptions = entry;
+		server
+			.RpcAsync(
+				"my-usage-subscriptions",
+				"quotas",
+				{},
+				{ server: owner, directory },
+			)
+			.then((response) => {
+				const rows = response.json?.output ?? response.json;
+				if (!response.ok || !Array.isArray(rows)) throw Error();
+				entry.rows = rows;
+			})
+			.catch(() => {
+				entry.failed = true;
+			})
+			.finally(() => changed.Fire());
+		return entry;
+	}
+	const count = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+	let snapshotKey = "";
+	let usageScan;
+	let snapshot = 0;
+	let rangeKey = "";
+	let ranges = [];
+	ctx.BindHotState(
+		() => selected,
+		(state) => {
+			selected = state ?? {};
+		},
+	);
+
+	/** @param {View} view @param {string} directory @param {Session | null} session */
+	function render(view, directory, session, width = 0) {
+		const owner = session?.serverId ?? servers.Current();
+		const key = JSON.stringify([owner, directory]);
+		const tab = selected[key] ?? tabs[0];
+		const now = system.Now();
+		const today = localDay(now, system.UtcOffset(now));
+		const stamp = JSON.stringify([key, today, period, revision]);
+		if (stamp !== snapshotKey) {
+			snapshotKey = stamp;
+			snapshot = now;
+		}
+		function resource(path) {
+			return owner && directory
+				? server.Resource(path, revision, false, { server: owner })
+				: null;
+		}
+		const jump =
+			period === "month"
+				? Number(calendar(today, [])[364].date.slice(-2)) - 1
+				: period === "30d"
+					? 29
+					: period === "7d"
+						? 6
+						: 0;
+		const midnight = (today - jump) * 86400000;
+		const guess = midnight - system.UtcOffset(midnight) * 1000;
+		const from = midnight - system.UtcOffset(guess) * 1000;
+		const project = session?.projectId;
+		const current =
+			session && resource(`/api/session/${server.EncodeUri(session.id)}`);
+		const info = current?.status === "ready" ? current.json?.data : null;
+		const nodes = [];
+		const line = (text) => nodes.push(ui.text(text));
+		const loading = (text) => nodes.push(loadingBar(text));
+		const button = (text, active, fn) =>
+			ui.button({
+				text,
+				variant: active ? "contrast" : "neutral",
+				onPress: view.Handler(fn),
+			});
+		nodes.push(
+			ui.row(
+				{
+					gap: 2,
+					pad: 2,
+					fill: "surface-2",
+					radius: 8,
+					align: "center",
+				},
+				tabs.map((name) =>
+					ui.button({
+						text: tr(name),
+						icon:
+							name === "Providers"
+								? "tab-providers"
+								: name === "Sessions"
+									? "tab-sessions"
+									: "tab-activity",
+						size: "small",
+						variant: name === tab ? "contrast" : "ghost",
+						onPress: view.Handler(() => {
+							selected[key] = name;
+							changed.Fire();
+						}),
+					}),
+				),
+			),
+		);
+		if (tab !== "Providers" && tab !== "Activity")
+			nodes.push(
+				ui.select({
+					key: "period",
+					value: period,
+					options: periods.map((value, index) => ({
+						value,
+						label: tr(labels[index]),
+					})),
+					onChange: view.Handler((event) => {
+						if (periods.includes(event.value)) {
+							period = event.value;
+							changed.Fire();
+						}
+					}),
+				}),
+			);
+		if (tab === "Providers") {
+			const providerCards = [];
+			const limitsPath = `/api/experimental/usage/limits?location%5Bdirectory%5D=${server.EncodeUri(directory)}`;
+			const limitsResource =
+				owner && directory
+					? server.Resource(limitsPath, revision, false, { server: owner })
+					: null;
+			const limits = limitsResource?.json?.data ?? limitsResource?.json;
+			const subs = owner && directory ? quotas(owner, directory, now) : null;
+			const priceResource = resource(
+				`/api/model?location%5Bdirectory%5D=${server.EncodeUri(directory)}`,
+			);
+			const prices = new Map();
+			if (priceResource?.status === "ready")
+				for (const model of priceResource.json?.data ?? []) {
+					const tier = model.cost?.[0];
+					if (tier) prices.set(`${model.providerID}/${model.modelID}`, tier);
+				}
+			const offset = system.UtcOffset(snapshot);
+			const dayMs = 86400000;
+			const zoneMinutes = Math.abs(offset) / 60;
+			const zone =
+				offset === 0
+					? "UTC"
+					: `${offset < 0 ? "-" : "+"}${String(Math.floor(zoneMinutes / 60)).padStart(2, "0")}:${String(zoneMinutes % 60).padStart(2, "0")}`;
+			const todayStart =
+				Math.floor((snapshot + offset * 1000) / dayMs) * dayMs - offset * 1000;
+			function addStats(map, id, row) {
+				const entry = map.get(id) ?? { tokens: 0, cost: 0, priced: false };
+				const tokens = row.tokens ?? {
+					input: 0,
+					output: 0,
+					reasoning: 0,
+					cache: { read: 0, write: 0 },
+				};
+				entry.tokens += tokenCount(tokens);
+				const price = prices.get(`${row.model.providerID}/${row.model.id}`);
+				if (row.cost > 0) {
+					entry.cost += row.cost;
+					entry.priced = true;
+				} else if (price) {
+					entry.cost +=
+						(tokens.input * price.input +
+							(tokens.output + tokens.reasoning) * price.output +
+							tokens.cache.read * (price.cache?.read ?? 0) +
+							tokens.cache.write * (price.cache?.write ?? 0)) /
+						1e6;
+					entry.priced = true;
+				}
+				map.set(id, entry);
+			}
+			function providerStats(from, to) {
+				if (!owner) return null;
+				const statsPath = `/api/experimental/session/stats?from=${from}&to=${to}&timezone=${server.EncodeUri(zone)}&tools=none`;
+				const resource = server.Resource(statsPath, revision, false, {
+					server: owner,
+				});
+				if (
+					resource.status !== "ready" ||
+					!Array.isArray(resource.json?.data?.models)
+				)
+					return null;
+				const map = new Map();
+				for (const row of resource.json.data.models) {
+					const id = row.model?.providerID;
+					if (!id) continue;
+					addStats(map, id, row);
+				}
+				return map;
+			}
+			const trend = Array.from({ length: 14 }, (_, index) =>
+				index === 13
+					? providerStats(todayStart, snapshot)
+					: providerStats(
+							todayStart - (13 - index) * dayMs,
+							todayStart - (12 - index) * dayMs,
+						),
+			);
+
+			const month = providerStats(todayStart - 29 * dayMs, snapshot);
+			function credentialStats() {
+				const key = JSON.stringify([owner, snapshot, revision]);
+				if (usageScan?.key === key) return usageScan.totals ?? usageScan.status;
+				const entry = {
+					key,
+					status: "Loading session usage…",
+					totals: undefined,
+					processed: 0,
+					total: 0,
+				};
+				usageScan = entry;
+				const end = snapshot;
+				const start = todayStart - 29 * dayMs;
+				async function pages(path, visit) {
+					const seen = new Set();
+					let cursor;
+					do {
+						if (usageScan !== entry) throw Error();
+						const query = cursor
+							? `&cursor=${server.EncodeUri(cursor)}`
+							: "&order=desc";
+						const response = await server.RequestAsync(
+							"GET",
+							path + query,
+							undefined,
+							{ server: owner },
+						);
+						if (
+							!response.ok ||
+							!Array.isArray(response.json?.data) ||
+							!response.json.cursor
+						)
+							throw Error();
+						for (const item of response.json.data) visit(item);
+						cursor = response.json.cursor.next;
+						if (cursor && seen.has(cursor)) throw Error();
+						seen.add(cursor);
+					} while (cursor);
+				}
+				async function scan() {
+					const days = Array.from({ length: 14 }, () => new Map());
+					const month = new Map();
+					const sessions = [];
+					await pages("/api/session?limit=50", (item) => {
+						if (
+							item.time.updated >= start &&
+							item.time.created < end &&
+							(tokenCount(
+								item.tokens ?? {
+									input: 0,
+									output: 0,
+									reasoning: 0,
+									cache: { read: 0, write: 0 },
+								},
+							) > 0 ||
+								item.cost > 0)
+						)
+							sessions.push(item.id);
+					});
+					entry.total = sessions.length;
+					let lastDraw = 0;
+					for (const id of sessions) {
+						for (const type of ["assistant", "compaction"]) {
+							await pages(
+								`/api/session/${server.EncodeUri(id)}/message?limit=200&type=${type}`,
+								(msg) => {
+									const at = msg.time.completed ?? msg.time.created;
+									if (
+										!msg.credentialID ||
+										!msg.model ||
+										!msg.tokens ||
+										at < start ||
+										at >= end ||
+										(type === "compaction" && msg.status !== "completed")
+									)
+										return;
+									const account = JSON.stringify([
+										msg.model.providerID,
+										msg.credentialID,
+									]);
+									addStats(month, account, msg);
+									const day = 13 + Math.floor((at - todayStart) / dayMs);
+									if (day >= 0) addStats(days[day], account, msg);
+								},
+							);
+						}
+						entry.processed++;
+						if (system.Now() - lastDraw >= 500 || entry.processed === 1) {
+							entry.totals = { days, month };
+							lastDraw = system.Now();
+							if (usageScan === entry) changed.Fire();
+						}
+					}
+					return { days, month };
+				}
+				scan()
+					.then((result) => {
+						entry.totals = result;
+						entry.status = "";
+					})
+					.catch(() => {
+						entry.totals = undefined;
+						entry.status = "Could not load session usage. Try Refresh.";
+					})
+					.finally(() => {
+						if (usageScan === entry) changed.Fire();
+					});
+				return entry.status;
+			}
+			const scope = `?location%5Bdirectory%5D=${server.EncodeUri(directory)}`;
+			const integrations = resource(`/api/integration${scope}`);
+			// Older quota RPCs return only the connection label. Resolve it only
+			// when the integration exposes exactly one matching credential.
+			const accounts = (subs?.rows ?? []).map((account) => {
+				if (account.connectionId) return account;
+				const provider = integrations?.json?.data?.find(
+					(p) => p.id === account.providerID,
+				);
+				const matches = provider?.connections.filter(
+					(c) => c.type === "credential" && c.label === account.account,
+				);
+				return {
+					...account,
+					connectionId:
+						account.resetCredits?.connectionId ??
+						(matches?.length === 1 ? matches[0].id : undefined),
+				};
+			});
+			const attributed = accounts.some((a) => a.connectionId)
+				? credentialStats()
+				: null;
+			function value(map, ids) {
+				if (!map) return "—";
+				let tokens = 0;
+				let cost = 0;
+				let priced = false;
+				for (const id of ids) {
+					const row = map.get(id);
+					if (row) {
+						tokens += row.tokens;
+						cost += row.cost;
+						priced ||= row.priced;
+					}
+				}
+				return `${priced ? money(cost) : "—"} · ${compactTokens(tokens)} ${tr("tokens")}`;
+			}
+			function usageRows(ids, days = trend, monthly = month) {
+				return [
+					usageRow(tr("Today"), value(days[13], ids)),
+					usageRow(tr("Yesterday"), value(days[12], ids)),
+					usageRow(
+						tr("Usage Trend"),
+						sparkline(
+							days.map((map) =>
+								ids.reduce((sum, id) => sum + (map?.get(id)?.tokens ?? 0), 0),
+							),
+						),
+					),
+					usageRow(tr("Last 30 Days"), value(monthly, ids)),
+				];
+			}
+			function resetLabel(at) {
+				return at && at > now ? localTimestamp(at) : tr("Not started");
+			}
+			if (limits?.go) {
+				const bars = [
+					["rolling", "5-hour limit"],
+					["weekly", "Weekly limit"],
+					["monthly", "Monthly limit"],
+				]
+					.map(([key, label]) => {
+						const meter = limits.go[key];
+						if (!meter) return null;
+						return quotaBar(
+							tr(label),
+							meter.limited ? 100 : meter.percent,
+							resetLabel(meter.resetsAt),
+						);
+					})
+					.filter(Boolean);
+				providerCards.push(
+					usageCard(
+						"OpenCode Go",
+						providerIcon("opencode-go"),
+						null,
+						bars,
+						usageRows(["opencode-go"]),
+					),
+				);
+			}
+			if (Array.isArray(limits?.budgets) && limits.budgets.length) {
+				const bars = [];
+				for (const [index, budget] of limits.budgets.entries()) {
+					const models = (budget.models ?? []).filter((model) =>
+						Number.isFinite(model.spent),
+					);
+					for (const entry of budget.per === "model" && models.length
+						? models
+						: [budget]) {
+						if (
+							!Number.isFinite(entry.spent) ||
+							!Number.isFinite(budget.limit) ||
+							budget.limit <= 0
+						)
+							continue;
+						bars.push(
+							quotaBar(
+								`${tr("Budget {{n}}", { n: index + 1 })}${entry.name ? ` · ${entry.name}` : ""}`,
+								(entry.spent / budget.limit) * 100,
+								resetLabel(budget.resetsAt),
+							),
+						);
+					}
+				}
+				providerCards.push(
+					usageCard(
+						"OpenCode Console",
+						providerIcon("opencode"),
+						null,
+						bars,
+						usageRows(["opencode"]),
+					),
+				);
+			}
+			if (subs?.failed)
+				line(tr("Could not load subscription quotas. Try Refresh."));
+			else if (!subs?.rows) loading(tr("Loading subscription quotas…"));
+			function quotaTitle(account) {
+				return account.providerID === "openai" ? "OpenAI (Codex)" : "Cursor";
+			}
+			function accountTitle(account, duplicate, ordinal) {
+				const base = `${quotaTitle(account)} · ${account.account}`;
+				if (!duplicate) return base;
+				const id =
+					typeof account.connectionId === "string" && account.connectionId
+						? account.connectionId.slice(-6)
+						: String(ordinal + 1);
+				return `${base} · ${tr("Account #{{id}}", { id })}`;
+			}
+			function boundCredits(account) {
+				const credits = account.resetCredits;
+				if (!credits) return { credits: undefined, mismatch: false };
+				const connection =
+					typeof account.connectionId === "string" && account.connectionId;
+				const accountId =
+					typeof account.accountId === "string" && account.accountId;
+				const mismatch =
+					(connection &&
+						typeof credits.connectionId === "string" &&
+						credits.connectionId &&
+						credits.connectionId !== connection) ||
+					(accountId &&
+						typeof credits.accountId === "string" &&
+						credits.accountId &&
+						credits.accountId !== accountId);
+				return { credits: mismatch ? undefined : credits, mismatch };
+			}
+			function accountRows(account) {
+				const rows =
+					account.connectionId && attributed && typeof attributed !== "string"
+						? usageRows(
+								[JSON.stringify([account.providerID, account.connectionId])],
+								attributed.days,
+								attributed.month,
+							)
+						: [];
+				if (account.connectionId && typeof attributed === "string")
+					rows.push(ui.text(tr(attributed), { size: 12, color: "text-weak" }));
+				else if (account.connectionId && usageScan?.status && usageScan.total)
+					rows.push(
+						ui.text(
+							tr("Partial usage: {{done}}/{{total}} sessions", {
+								done: usageScan.processed,
+								total: usageScan.total,
+							}),
+							{ size: 12, color: "text-weak" },
+						),
+					);
+				if (account.providerID !== "openai") return rows;
+				const bound = boundCredits(account);
+				if (bound.mismatch) {
+					rows.push(
+						ui.text(tr("Reset data belongs to another account. Try Refresh."), {
+							size: 12,
+							color: "text-weak",
+						}),
+					);
+					return rows;
+				}
+				const credits = bound.credits;
+				if (!credits) {
+					rows.push(
+						usageRow(
+							tr("Rate Limit Resets"),
+							tr("Reset availability unknown. Try Refresh."),
+						),
+					);
+					return rows;
+				}
+				rows.push(
+					usageRow(
+						tr("Rate Limit Resets"),
+						tr("{{n}} available", { n: credits.availableCount }),
+					),
+				);
+				const usable = nearestCredit(credits.entries, now);
+				for (const credit of credits.entries)
+					rows.push(
+						ui.text(
+							credit.expiresAt
+								? tr("Expires {{date}}", {
+										date: localTimestamp(credit.expiresAt),
+									})
+								: tr("Expiry date unavailable"),
+							{ size: 12, color: "text-weak", py: 2 },
+						),
+					);
+				if (usable)
+					rows.push(
+						ui.row({ gap: 8, py: 4, align: "center" }, [
+							ui.text(
+								tr("Next reset to use: {{date}}", {
+									date: usable.expiresAt
+										? localTimestamp(usable.expiresAt)
+										: tr("unknown"),
+								}),
+								{ size: 12, color: "text-weak", grow: 1 },
+							),
+							button(tr("Use reset"), false, async () => {
+								if (resetPending) return;
+								resetPending = true;
+								const dialog = ctx.GetService("Dialog");
+								try {
+									if (
+										!(await dialog.ConfirmAsync({
+											title: tr("Apply Codex reset?"),
+											body: tr("Spend the nearest reset for {{account}}?", {
+												account: account.account,
+											}),
+											confirmLabel: tr("Confirm"),
+											cancelLabel: tr("Cancel"),
+										}))
+									)
+										return;
+									const res = await server.RpcAsync(
+										"my-usage-subscriptions",
+										"applyReset",
+										{
+											connectionId: credits.connectionId,
+											accountId: credits.accountId,
+											creditId: usable.id,
+										},
+										{ server: owner, directory },
+									);
+									const result = res.json?.output ?? res.json;
+									await dialog.AlertAsync({
+										title: tr("Codex reset"),
+										body:
+											res.ok && result === "applied"
+												? tr("Reset applied.")
+												: tr("Reset not confirmed: {{result}}", {
+														result:
+															typeof result === "string"
+																? result
+																: tr("unknown"),
+													}),
+									});
+								} finally {
+									resetPending = false;
+									refresh();
+								}
+							}),
+						]),
+					);
+				if (
+					credits.availableCount >
+					credits.entries.filter((credit) => credit.id).length
+				)
+					rows.push(
+						ui.text(tr("Individual details are unavailable for some resets."), {
+							size: 12,
+							color: "text-weak",
+						}),
+					);
+				return rows;
+			}
+			const accountsByProvider = new Map();
+			for (const account of accounts) {
+				const group = accountsByProvider.get(account.providerID);
+				if (group) group.push(account);
+				else accountsByProvider.set(account.providerID, [account]);
+			}
+			for (const group of accountsByProvider.values()) {
+				const labels = new Map();
+				for (const account of group)
+					labels.set(account.account, (labels.get(account.account) ?? 0) + 1);
+				for (const [index, account] of group.entries())
+					providerCards.push(
+						usageCard(
+							accountTitle(
+								account,
+								(labels.get(account.account) ?? 0) > 1,
+								index,
+							),
+							providerIcon(account.providerID),
+							null,
+							account.rows.map((row) =>
+								quotaBar(
+									i18n.Has(row.label) ? tr(row.label) : row.label,
+									row.usedPercent,
+									resetLabel(row.resetsAt),
+								),
+							),
+							accountRows(account),
+						),
+					);
+			}
+			const providers = resource(`/api/provider${scope}`);
+			if (
+				providers?.status === "ready" &&
+				integrations?.status === "ready" &&
+				Array.isArray(providers.json?.data) &&
+				Array.isArray(integrations.json?.data)
+			) {
+				const connected = new Set(
+					integrations.json.data
+						.filter((item) =>
+							item.connections.some(
+								(connection) => connection.status?.status !== "needs_auth",
+							),
+						)
+						.map((item) => item.id),
+				);
+				const others = providers.json.data.filter(
+					(provider) =>
+						connected.has(provider.integrationID) &&
+						!subs?.rows?.some(
+							(account) => account.providerID === provider.id,
+						) &&
+						!(provider.id === "opencode-go" && limits?.go) &&
+						!(provider.id === "opencode" && limits?.budgets?.length),
+				);
+				for (const provider of others)
+					providerCards.push(
+						usageCard(
+							provider.name,
+							providerIcon(provider.integrationID ?? provider.id),
+							null,
+							[],
+							[
+								usageRow(tr("Quota not available"), "—"),
+								...usageRows([provider.id]),
+							],
+						),
+					);
+			} else if (
+				providers?.status === "loading" ||
+				integrations?.status === "loading"
+			)
+				loading(tr("Loading connected providers…"));
+			else line(tr("Could not load connected providers. Try Refresh."));
+			if (limitsResource?.status === "loading" && !subs?.rows?.length)
+				loading(tr("Loading quotas…"));
+			nodes.push(...cardRows(providerCards, width));
+			if (limitsResource?.status === "error")
+				line(tr("Could not load OpenCode limits. Try Refresh."));
+			if (
+				limitsResource?.status === "ready" &&
+				(limitsResource.json?.data === null ||
+					(!limits?.go && !limits?.budgets?.length))
+			)
+				line(tr("No Go or Console quota data available."));
+		} else if (tab === "Sessions") {
+			const result = sessionRows(
+				resource,
+				(value) => server.EncodeUri(value),
+				project,
+				from,
+				snapshot,
+			);
+			if (typeof result === "string")
+				result.startsWith("Loading") ? loading(tr(result)) : line(tr(result));
+			else {
+				const currentRow = session
+					? result.find((row) => row.id === session.id)
+					: undefined;
+				if (currentRow)
+					nodes.push(
+						ui.row({ w: "full", align: "start" }, [
+							usageCard(
+								info?.title ?? currentRow.title,
+								"usage-chart",
+								null,
+								[],
+								[
+									usageRow(tr("Tokens"), compactTokens(currentRow.tokens)),
+									usageRow(tr("Cached"), compactTokens(currentRow.cached)),
+									usageRow(tr("Cost"), money(currentRow.cost)),
+									usageRow(tr("Updated"), localTimestamp(currentRow.updated)),
+								],
+							),
+						]),
+					);
+				const rows = result.filter((row) => row.id !== currentRow?.id);
+				if (!rows.length && !currentRow)
+					line(tr("No session usage in this period."));
+				else if (rows.length)
+					nodes.push(
+						...cardRows(
+							rows.map((row) =>
+								usageCard(
+									ui.box(
+										{
+											clip: true,
+											label: row.title,
+											role: "link",
+											cursor: "pointer",
+											focusable: true,
+											onPress: view.Handler(() =>
+												sessionTabs.Open({
+													server: owner,
+													sessionId: row.id,
+												}),
+											),
+										},
+										[
+											ui.text(row.title, {
+												size: 15,
+												weight: "semibold",
+												noWrap: true,
+											}),
+										],
+									),
+									"usage-chart",
+									null,
+									[],
+									[
+										usageRow(tr("Tokens"), compactTokens(row.tokens)),
+										usageRow(tr("Cached"), compactTokens(row.cached)),
+										usageRow(tr("Cost"), money(row.cost)),
+										usageRow(tr("Updated"), localTimestamp(row.updated)),
+									],
+								),
+							),
+							width,
+						),
+					);
+			}
+		} else if (tab === "Activity") {
+			const zoneKey = `${today}:${system.UtcOffset(now)}:${revision}`;
+			if (zoneKey !== rangeKey) {
+				ranges = activityRanges(today, (ms) => system.UtcOffset(ms));
+				rangeKey = zoneKey;
+			}
+			const rows = [];
+			let complete = Boolean(owner);
+			if (complete) {
+				for (const { from, to, zone } of ranges) {
+					const path = `/api/experimental/session/stats?from=${from}&to=${to}&timezone=${server.EncodeUri(zone)}&tools=none`;
+					const res = server.Resource(path, revision, false, {
+						server: owner,
+					});
+					const data = res.json?.data;
+					if (
+						res.status !== "ready" ||
+						data?.range?.from !== from ||
+						data.range.to !== to ||
+						!Array.isArray(data.activity) ||
+						!data.activity.every(
+							(row) =>
+								typeof row?.date === "string" &&
+								Number.isSafeInteger(row.steps) &&
+								row.steps >= 0,
+						)
+					) {
+						complete = false;
+						continue;
+					}
+					for (const row of data.activity) rows.push(row);
+				}
+			}
+			nodes.push(
+				...cardRows(
+					[
+						usageCard(
+							tr("Last 365 days"),
+							"usage-chart",
+							null,
+							[],
+							[
+								usageRow(
+									tr("Active days"),
+									complete
+										? count(
+												new Set(
+													rows
+														.filter((row) => row.steps > 0)
+														.map((row) => row.date),
+												).size,
+											)
+										: "—",
+								),
+								usageRow(
+									tr("Model steps"),
+									complete
+										? count(rows.reduce((sum, row) => sum + row.steps, 0))
+										: "—",
+								),
+							],
+						),
+					],
+					width,
+				),
+			);
+			if (!complete) line(tr("Complete project history unavailable."));
+			const activity = complete ? rows : null;
+			nodes.push(
+				view.Memo(
+					"calendar",
+					JSON.stringify([
+						key,
+						today,
+						activity,
+						selectedDays[key],
+						width,
+						i18n.Locale().id,
+					]),
+					() =>
+						calendarView(
+							today,
+							activity,
+							selectedDays[key],
+							(date) =>
+								view.Handler(() => {
+									selectedDays[key] = date;
+									changed.Fire();
+								}),
+							width,
+						),
+				),
+			);
+		}
+		return ui.col(
+			{ h: "full", minH: 0, gap: 8, pad: 12, scrollY: true },
+			nodes,
+		);
+	}
+	function refresh() {
+		revision++;
+		changed.Fire();
+	}
+	ctx.AddSlot({
+		id: "header",
+		at: "session.header",
+		render: (view, props) => {
+			if (!props.active || !props.sessionId) return null;
+			return ui.button({
+				icon: "usage-chart",
+				size: "small",
+				variant: "ghost",
+				label: tr("My usage"),
+				help: tr("My usage"),
+				onPress: view.Handler(() => {
+					refresh();
+					layout.OpenPanel("main", {
+						sessionId: props.sessionId,
+						mode: "select",
+						pane: "side",
+					});
+				}),
+			});
+		},
+	});
+	ctx.AddPanel({
+		id: "main",
+		title: tr("My usage"),
+		icon: "usage-chart",
+		description: tr("panelDescription"),
+		pane: "side",
+		launcher: false,
+		onClose: refresh,
+		render: (view, props) =>
+			render(view, props.directory, sessions.Get(props.sessionId), props.width),
+	});
+	ctx.AddDialog({
+		id: "summary",
+		title: tr("My usage"),
+		size: "normal",
+		render: (view) => render(view, composer.Directory(), sessions.Routed()),
+	});
+	function open() {
+		const session = sessions.Routed();
+		if (session) {
+			refresh();
+			layout.OpenPanel("main", {
+				sessionId: session.id,
+				mode: "select",
+				pane: "side",
+			});
+		}
+	}
+	ctx.AddCommand({
+		id: "view",
+		title: tr("Open My usage"),
+		slash: { name: "my-usage", arguments: true },
+		enabled: () => !!sessions.Routed(),
+		run(input) {
+			const value = input?.trim();
+			period = periods.includes(value) ? value : "7d";
+			open();
+		},
+	});
+	ctx.AddCommand({
+		id: "panel",
+		title: tr("My usage: Open panel"),
+		enabled: () => !!sessions.Routed(),
+		run: open,
+	});
+});
