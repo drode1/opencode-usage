@@ -214,6 +214,11 @@ module.exports = plugin.defineWindow((ctx) => {
 		const info = current?.status === "ready" ? current.json?.data : null;
 		const nodes = [];
 		const line = (text) => nodes.push(ui.text(text));
+		let failed = false;
+		const failure = (text) => {
+			failed = true;
+			line(tr(text));
+		};
 		const loading = (text) => nodes.push(loadingBar(text));
 		const button = (text, active, fn) =>
 			ui.button({
@@ -571,7 +576,7 @@ module.exports = plugin.defineWindow((ctx) => {
 				);
 			}
 			if (subs?.failed)
-				line(tr("Could not load subscription quotas. Try Refresh."));
+				failure("Could not load subscription quotas. Try Refresh.");
 			else if (!subs?.rows) loading(tr("Loading subscription quotas…"));
 			function quotaTitle(account) {
 				return account.providerID === "openai" ? "OpenAI (Codex)" : "Cursor";
@@ -627,6 +632,7 @@ module.exports = plugin.defineWindow((ctx) => {
 				if (account.providerID !== "openai") return rows;
 				const bound = boundCredits(account);
 				if (bound.mismatch) {
+					failed = true;
 					rows.push(
 						ui.text(tr("Reset data belongs to another account. Try Refresh."), {
 							size: 12,
@@ -637,6 +643,7 @@ module.exports = plugin.defineWindow((ctx) => {
 				}
 				const credits = bound.credits;
 				if (!credits) {
+					failed = true;
 					rows.push(
 						usageRow(
 							tr("Rate Limit Resets"),
@@ -806,12 +813,12 @@ module.exports = plugin.defineWindow((ctx) => {
 				integrations?.status === "loading"
 			)
 				loading(tr("Loading connected providers…"));
-			else line(tr("Could not load connected providers. Try Refresh."));
+			else failure("Could not load connected providers. Try Refresh.");
 			if (limitsResource?.status === "loading" && !subs?.rows?.length)
 				loading(tr("Loading quotas…"));
 			nodes.push(...cardRows(providerCards, width));
 			if (limitsResource?.status === "error")
-				line(tr("Could not load OpenCode limits. Try Refresh."));
+				failure("Could not load OpenCode limits. Try Refresh.");
 			if (
 				limitsResource?.status === "ready" &&
 				(limitsResource.json?.data === null ||
@@ -827,7 +834,11 @@ module.exports = plugin.defineWindow((ctx) => {
 				snapshot,
 			);
 			if (typeof result === "string")
-				result.startsWith("Loading") ? loading(tr(result)) : line(tr(result));
+				result.startsWith("Loading")
+					? loading(tr(result))
+					: result.startsWith("Could not")
+						? failure(result)
+						: line(tr(result));
 			else {
 				const currentRow = session
 					? result.find((row) => row.id === session.id)
@@ -988,6 +999,12 @@ module.exports = plugin.defineWindow((ctx) => {
 				),
 			);
 		}
+		if (failed)
+			nodes.splice(
+				1,
+				0,
+				ui.row({ justify: "end" }, [button(tr("Refresh"), false, refresh)]),
+			);
 		return ui.col(
 			{ h: "full", minH: 0, gap: 8, pad: 12, scrollY: true },
 			nodes,

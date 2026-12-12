@@ -459,6 +459,7 @@ it("зарегистрированная панель читает истори�
 	expect(cells).toContain("OpenAI (Codex) · fixture");
 	expect(cells).toContain("0 available");
 	expect(cells.some((cell) => cell.includes("% used"))).toBe(true);
+	expect(buttons.has("Refresh")).toBe(false);
 	expect(cells).toContain("Cursor · second");
 	expect(
 		[...buttons.keys()].filter((k) =>
@@ -486,8 +487,18 @@ it("зарегистрированная панель читает истори�
 	]) {
 		quotaState = state;
 		cells.length = 0;
+		buttons.delete("Refresh");
 		render(view, props);
 		expect(cells).toContain(text);
+		expect(buttons.has("Refresh")).toBe(state === "error");
+		if (state === "error") {
+			const before = revisions.length;
+			buttons.get("Refresh")?.();
+			render(view, props);
+			expect(Math.max(...revisions.slice(before))).toBeGreaterThan(
+				Math.max(...revisions.slice(0, before)),
+			);
+		}
 	}
 	buttons.get("Sessions")?.();
 	render(view, props);
