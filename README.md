@@ -1,6 +1,6 @@
 # opencode-usage
 
-Плагин Usage для OpenCode: окно **My usage** в Rune Desktop и серверный RPC квот подписок Cursor и Codex.
+Плагин Usage для OpenCode: окно **My usage** в Rune Desktop и серверный RPC квот подписок Cursor, Codex и Claude.
 
 **Версия:** `0.14.3`. Теги выпуска — только `vX.Y.Z`; тег указывает на коммит в `main` с собранным `dist/` (`usage.wasm`, GUI-бандл).
 
@@ -39,4 +39,4 @@ npm run check:rune   # манифест и типы плагина Rune по з�
 
 Rust-сборка требует закреплённый toolchain из `rust-toolchain.toml` (`wasm32-unknown-unknown`).
 
-Часть окна читает данные через `Server.Resource` выбранного сервера: Go/Console-квоты, сессии, статистику активности. Квоты Cursor и Codex приходят из серверного пакета этого репозитория.
+Часть окна читает данные через `Server.Resource` выбранного сервера: Go/Console-квоты, сессии, статистику активности. Квоты Cursor, Codex и Claude приходят из серверного пакета этого репозитория. Если провайдер не сообщает цену модели, окно берёт прайс из каталога [models.dev](https://models.dev) через тот же RPC, как OMP.

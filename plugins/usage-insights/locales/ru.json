@@ -76,6 +76,8 @@
 	"Could not load OpenCode limits. Try Refresh.": "Не удалось загрузить лимиты OpenCode. Нажмите «Обновить».",
 	"5-hour limit": "Лимит на 5 часов",
 	"Weekly limit": "Недельный лимит",
+	"Weekly Opus limit": "Недельный лимит Opus",
+	"Weekly Sonnet limit": "Недельный лимит Sonnet",
 	"Monthly limit": "Месячный лимит",
 	"Weekly": "Неделя",
 	"Monthly": "Месяц",

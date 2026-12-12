@@ -117,7 +117,13 @@ it("рисует отдельные подписи месяцев, точные 
 });
 
 it("зарегистрированная панель читает историю проекта и показывает десять шагов одной сессии", async () => {
-	const boxes: { help?: string; fill?: string; onPress?: () => void }[] = [];
+	const boxes: {
+		help?: string;
+		fill?: string;
+		onPress?: () => void;
+		w?: number;
+		h?: number;
+	}[] = [];
 	const session = {
 		id: "fixture-session",
 		projectId: "fixture-project",
@@ -533,7 +539,11 @@ it("зарегистрированная панель читает истори�
 	);
 	buttons.get("Activity")?.();
 	render(view, props);
-	expect(boxes.filter((b) => b.help).at(-1)).toMatchObject({ w: 10, h: 10 });
+	// 54 week columns plus the month inset must fit beside the weekday labels
+	// and panel padding, or the latest weeks are cut off.
+	const day = boxes.filter((b) => b.help).at(-1);
+	expect(day?.h).toBe(day?.w);
+	expect(24 + 54 * (Number(day?.w) + 1)).toBeLessThanOrEqual(620 - 58);
 	expect(cells).toEqual(
 		expect.arrayContaining(["Last 365 days", "Active days", "Model steps"]),
 	);
@@ -753,6 +763,7 @@ function createRuneProviders(options: {
 	quotas: Record<string, unknown>[];
 	language?: "en" | "ru";
 	now?: number;
+	prices?: Record<string, unknown>[];
 }) {
 	const session = {
 		id: "fixture-session",
@@ -807,6 +818,8 @@ function createRuneProviders(options: {
 			RpcAsync: async (_id: string, method: string) => {
 				if (method === "applyReset")
 					return { ok: true, json: { output: "applied" } };
+				if (method === "prices")
+					return { ok: true, json: { output: options.prices ?? [] } };
 				return { ok: true, json: { output: options.quotas } };
 			},
 			EncodeUri: (value: string) => encodeURIComponent(value),
@@ -968,6 +981,28 @@ function createRuneProviders(options: {
 	}
 	return { draw };
 }
+
+it("оценивает неоплаченную провайдером работу аккаунта по прайсу models.dev", async () => {
+	const { draw } = createRuneProviders({
+		quotas: [
+			openaiAccount("priced", "conn-aaaaaa", "acct-a", [
+				quotaRow("Codex", 10, Date.UTC(2026, 11, 11)),
+			]),
+		],
+		prices: [
+			{
+				model: "openai/gpt",
+				input: 1_000_000,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+			},
+		],
+	});
+	await draw();
+	const [card] = cards(await draw());
+	expect(textValues(card)).toContain("$17.00 · 17 tokens");
+});
 
 it("показывает итоги провайдера в карточках Codex и не смешивает окна двух аккаунтов", async () => {
 	const resetA = Date.UTC(2026, 11, 13);

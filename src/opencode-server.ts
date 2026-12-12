@@ -1,4 +1,5 @@
 import { Plugin } from "@opencode/plugin";
+import { modelPrices } from "./model-prices.js";
 import {
 	RuneSubscriptions,
 	SubscriptionUsage,
@@ -17,6 +18,7 @@ export default Plugin.define({
 					applyReset(ctx.integration, input, signal),
 				quotas: (_input, { signal }) =>
 					loadSubscriptionQuotas(ctx.integration, signal),
+				prices: ({ models }, { signal }) => modelPrices(models, signal),
 			});
 	},
 });

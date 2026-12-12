@@ -76,6 +76,8 @@
 	"Could not load OpenCode limits. Try Refresh.": "Could not load OpenCode limits. Try Refresh.",
 	"5-hour limit": "5-hour limit",
 	"Weekly limit": "Weekly limit",
+	"Weekly Opus limit": "Weekly Opus limit",
+	"Weekly Sonnet limit": "Weekly Sonnet limit",
 	"Monthly limit": "Monthly limit",
 	"Weekly": "Weekly",
 	"Monthly": "Monthly",

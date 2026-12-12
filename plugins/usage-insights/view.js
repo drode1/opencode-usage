@@ -4,10 +4,11 @@ const { calendar } = require("./activity");
 function localizedViews(tr) {
 	function calendarView(today, stats, selectedDate, handler, width = 0) {
 		const colors = ["surface-3", "#9be9a8", "#40c463", "#30a14e", "#216e39"];
-		// Reserve panel padding, weekday labels and the month header inset.
+		// Reserve panel padding, weekday labels and the month header inset; a
+		// year spans up to 54 week columns, each one cell plus a 1 px gap.
 		const cell =
 			width > 0
-				? Math.max(8, Math.min(14, Math.floor(((width - 84) / 53 - 1) * 1.2)))
+				? Math.max(8, Math.min(14, Math.floor((width - 84) / 54) - 1))
 				: 12;
 		const days = calendar(today, stats, tr);
 		const weeks = [],

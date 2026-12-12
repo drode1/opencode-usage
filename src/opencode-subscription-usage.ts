@@ -14,6 +14,15 @@ const CURSOR_PLAN =
 const CODEX_USAGE = "https://chatgpt.com/backend-api/wham/usage";
 const CODEX_RESETS =
 	"https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
+const CLAUDE_USAGE = "https://api.anthropic.com/api/oauth/usage";
+/** Claude Code release whose client identity the OAuth usage endpoint expects, as OMP sends it. */
+const CLAUDE_CODE_VERSION = "2.1.336";
+const CLAUDE_WINDOWS = [
+	["five_hour", "5h", "5-hour limit"],
+	["seven_day", "7d", "Weekly limit"],
+	["seven_day_opus", "7d", "Weekly Opus limit"],
+	["seven_day_sonnet", "7d", "Weekly Sonnet limit"],
+] as const;
 
 function record(value: unknown): Record<string, unknown> {
 	return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -201,6 +210,20 @@ export function parseCodexQuotas(value: unknown, now: number): QuotaRow[] {
 			return windows(record(extra.rate_limit), label);
 		}),
 	];
+}
+
+/** Parses `GET /api/oauth/usage`; `utilization` is a percentage and `resets_at` an ISO date. */
+export function parseClaudeQuotas(value: unknown): QuotaRow[] {
+	const payload = record(value);
+	return CLAUDE_WINDOWS.flatMap(([key, window, label]) => {
+		const bucket = record(payload[key]);
+		return percentage(
+			label,
+			window,
+			bucket.utilization,
+			timestamp(bucket.resets_at),
+		);
+	});
 }
 
 function tokenClaims(access: string): Record<string, unknown> {
@@ -437,6 +460,25 @@ async function codexQuotas(
 	};
 }
 
+async function claudeQuotas(
+	access: string,
+	signal: AbortSignal,
+): Promise<Pick<SubscriptionQuota, "rows" | "resetCredits">> {
+	const payload = await lookup(
+		CLAUDE_USAGE,
+		{
+			headers: {
+				Accept: "application/json",
+				Authorization: `Bearer ${access}`,
+				"anthropic-beta": "oauth-2025-04-20",
+				"User-Agent": `claude-cli/${CLAUDE_CODE_VERSION} (external, cli)`,
+			},
+		},
+		signal,
+	);
+	return { rows: parseClaudeQuotas(payload) };
+}
+
 export async function loadSubscriptionQuotas(
 	integration: Plugin.Context["integration"],
 	signal: AbortSignal,
@@ -444,7 +486,7 @@ export async function loadSubscriptionQuotas(
 	const { data } = await integration.list(undefined, { signal });
 	const quotas = await Promise.all(
 		data.flatMap(({ id, connections }) => {
-			if (id !== "cursor" && id !== "openai") return [];
+			if (id !== "cursor" && id !== "openai" && id !== "anthropic") return [];
 			return connections.map(
 				async (connection): Promise<SubscriptionQuota | undefined> => {
 					if (
@@ -466,7 +508,9 @@ export async function loadSubscriptionQuotas(
 					const quota =
 						id === "cursor"
 							? { rows: await cursorQuotas(credential.access, signal) }
-							: await codexQuotas(credential.access, connection.id, signal);
+							: id === "anthropic"
+								? await claudeQuotas(credential.access, signal)
+								: await codexQuotas(credential.access, connection.id, signal);
 					if (!quota.rows.length && !quota.resetCredits) return;
 					// The label is display text and may repeat. Quotas travel with the
 					// credential connection id and, for Codex, the account id from its token.

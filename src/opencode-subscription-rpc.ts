@@ -12,7 +12,7 @@ const QuotaRow = Schema.Struct({
 });
 
 const SubscriptionQuota = Schema.Struct({
-	providerID: Schema.Literals(["cursor", "openai"]),
+	providerID: Schema.Literals(["cursor", "openai", "anthropic"]),
 	account: Schema.String,
 	/**
 	 * Stable identity of the credential connection. Optional so a newer window
@@ -53,6 +53,16 @@ const ResetInput = Schema.Struct({
 	creditId: Schema.String,
 });
 export type ResetInput = typeof ResetInput.Type;
+const ModelPrice = Schema.Struct({
+	/** `provider/model`, as session stats report it. */
+	model: Schema.String,
+	/** USD per million tokens. */
+	input: Schema.Number,
+	output: Schema.Number,
+	cacheRead: Schema.Number,
+	cacheWrite: Schema.Number,
+});
+export type ModelPrice = typeof ModelPrice.Type;
 
 const subscriptionRpc = (id: string) =>
 	Rpc.define({
@@ -65,6 +75,12 @@ const subscriptionRpc = (id: string) =>
 			quotas: {
 				input: Schema.toStandardSchemaV1(Schema.Struct({})),
 				output: Schema.toStandardSchemaV1(Schema.Array(SubscriptionQuota)),
+			},
+			prices: {
+				input: Schema.toStandardSchemaV1(
+					Schema.Struct({ models: Schema.Array(Schema.String) }),
+				),
+				output: Schema.toStandardSchemaV1(Schema.Array(ModelPrice)),
 			},
 		},
 		events: {},

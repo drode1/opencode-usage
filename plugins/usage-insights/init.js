@@ -167,6 +167,39 @@ module.exports = plugin.defineWindow((ctx) => {
 			.finally(() => changed.Fire());
 		return entry;
 	}
+	// models.dev list prices for models whose provider reports no price.
+	// `null` marks a model the catalog does not know; Refresh asks again.
+	let listPrices = new Map();
+	let listPriceRequest = null;
+	function requestListPrices(owner, directory, models) {
+		if (listPriceRequest || !owner || !models.length) return;
+		const request = server
+			.RpcAsync(
+				"my-usage-subscriptions",
+				"prices",
+				{ models },
+				{ server: owner, directory },
+			)
+			.then((response) => {
+				const rows = response.json?.output ?? response.json;
+				if (!response.ok || !Array.isArray(rows)) throw Error();
+				return rows;
+			})
+			.catch(() => [])
+			.then((rows) => {
+				if (listPriceRequest !== request) return;
+				for (const model of models) listPrices.set(model, null);
+				for (const row of rows)
+					listPrices.set(row.model, {
+						input: row.input,
+						output: row.output,
+						cache: { read: row.cacheRead, write: row.cacheWrite },
+					});
+				listPriceRequest = null;
+				changed.Fire();
+			});
+		listPriceRequest = request;
+	}
 	const count = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 	let snapshotKey = "";
 	let usageScan;
@@ -284,11 +317,21 @@ module.exports = plugin.defineWindow((ctx) => {
 				`/api/model?location%5Bdirectory%5D=${server.EncodeUri(directory)}`,
 			);
 			const prices = new Map();
+			const missingPrices = new Set();
 			if (priceResource?.status === "ready")
 				for (const model of priceResource.json?.data ?? []) {
 					const tier = model.cost?.[0];
 					if (tier) prices.set(`${model.providerID}/${model.modelID}`, tier);
 				}
+			// Provider price first; a zero or missing one falls back to the list price.
+			function priceFor(model) {
+				const own = prices.get(model);
+				if (own && (own.input > 0 || own.output > 0)) return own;
+				const list = listPrices.get(model);
+				if (list === undefined && priceResource?.status === "ready")
+					missingPrices.add(model);
+				return list ?? own;
+			}
 			const offset = system.UtcOffset(snapshot);
 			const dayMs = 86400000;
 			const zoneMinutes = Math.abs(offset) / 60;
@@ -298,8 +341,15 @@ module.exports = plugin.defineWindow((ctx) => {
 					: `${offset < 0 ? "-" : "+"}${String(Math.floor(zoneMinutes / 60)).padStart(2, "0")}:${String(zoneMinutes % 60).padStart(2, "0")}`;
 			const todayStart =
 				Math.floor((snapshot + offset * 1000) / dayMs) * dayMs - offset * 1000;
+			// Reported costs add up at once. Unreported ones keep tokens per model
+			// and are priced at render, so a price that loads later still applies.
 			function addStats(map, id, row) {
-				const entry = map.get(id) ?? { tokens: 0, cost: 0, priced: false };
+				const entry = map.get(id) ?? {
+					tokens: 0,
+					cost: 0,
+					priced: false,
+					unpriced: new Map(),
+				};
 				const tokens = row.tokens ?? {
 					input: 0,
 					output: 0,
@@ -307,20 +357,40 @@ module.exports = plugin.defineWindow((ctx) => {
 					cache: { read: 0, write: 0 },
 				};
 				entry.tokens += tokenCount(tokens);
-				const price = prices.get(`${row.model.providerID}/${row.model.id}`);
 				if (row.cost > 0) {
 					entry.cost += row.cost;
 					entry.priced = true;
-				} else if (price) {
-					entry.cost +=
-						(tokens.input * price.input +
-							(tokens.output + tokens.reasoning) * price.output +
-							tokens.cache.read * (price.cache?.read ?? 0) +
-							tokens.cache.write * (price.cache?.write ?? 0)) /
-						1e6;
-					entry.priced = true;
+				} else {
+					const model = `${row.model.providerID}/${row.model.id}`;
+					const sum = entry.unpriced.get(model) ?? {
+						input: 0,
+						output: 0,
+						read: 0,
+						write: 0,
+					};
+					sum.input += tokens.input;
+					sum.output += tokens.output + tokens.reasoning;
+					sum.read += tokens.cache.read;
+					sum.write += tokens.cache.write;
+					entry.unpriced.set(model, sum);
 				}
 				map.set(id, entry);
+			}
+			function entryCost(entry) {
+				let cost = entry.cost;
+				let priced = entry.priced;
+				for (const [model, sum] of entry.unpriced) {
+					const price = priceFor(model);
+					if (!price) continue;
+					cost +=
+						(sum.input * price.input +
+							sum.output * price.output +
+							sum.read * (price.cache?.read ?? 0) +
+							sum.write * (price.cache?.write ?? 0)) /
+						1e6;
+					priced = true;
+				}
+				return { cost, priced };
 			}
 			function providerStats(from, to) {
 				if (!owner) return null;
@@ -490,9 +560,10 @@ module.exports = plugin.defineWindow((ctx) => {
 				for (const id of ids) {
 					const row = map.get(id);
 					if (row) {
+						const total = entryCost(row);
 						tokens += row.tokens;
-						cost += row.cost;
-						priced ||= row.priced;
+						cost += total.cost;
+						priced ||= total.priced;
 					}
 				}
 				return `${priced ? money(cost) : "—"} · ${compactTokens(tokens)} ${tr("tokens")}`;
@@ -579,7 +650,8 @@ module.exports = plugin.defineWindow((ctx) => {
 				failure("Could not load subscription quotas. Try Refresh.");
 			else if (!subs?.rows) loading(tr("Loading subscription quotas…"));
 			function quotaTitle(account) {
-				return account.providerID === "openai" ? "OpenAI (Codex)" : "Cursor";
+				if (account.providerID === "openai") return "OpenAI (Codex)";
+				return account.providerID === "anthropic" ? "Anthropic" : "Cursor";
 			}
 			function accountTitle(account, duplicate, ordinal) {
 				const base = `${quotaTitle(account)} · ${account.account}`;
@@ -817,6 +889,7 @@ module.exports = plugin.defineWindow((ctx) => {
 			if (limitsResource?.status === "loading" && !subs?.rows?.length)
 				loading(tr("Loading quotas…"));
 			nodes.push(...cardRows(providerCards, width));
+			requestListPrices(owner, directory, [...missingPrices]);
 			if (limitsResource?.status === "error")
 				failure("Could not load OpenCode limits. Try Refresh.");
 			if (
@@ -1012,6 +1085,8 @@ module.exports = plugin.defineWindow((ctx) => {
 	}
 	function refresh() {
 		revision++;
+		listPrices = new Map();
+		listPriceRequest = null;
 		changed.Fire();
 	}
 	ctx.AddSlot({

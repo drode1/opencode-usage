@@ -525,4 +525,84 @@ describe("OpenCode subscription quotas", () => {
 			[],
 		);
 	});
+
+	it("loads Claude windows for an Anthropic OAuth connection", async () => {
+		vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 11, 1));
+		const integration = {
+			list: async () => ({
+				data: [
+					{
+						id: "anthropic",
+						connections: [
+							{
+								id: "claude",
+								label: "claude@example.com",
+								type: "credential",
+								method: "oauth",
+							},
+						],
+					},
+				],
+			}),
+			connection: {
+				resolve: async () => ({
+					type: "oauth",
+					access: "claude-token",
+					expires: Date.now() + 60_000,
+				}),
+			},
+		} as unknown as Parameters<typeof loadSubscriptionQuotas>[0];
+		const fetcher = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+			Response.json({
+				five_hour: { utilization: 12.5, resets_at: "2026-12-01T05:00:00Z" },
+				seven_day: { utilization: 40, resets_at: "2026-12-05T00:00:00Z" },
+				seven_day_opus: null,
+				seven_day_sonnet: { utilization: 3, resets_at: null },
+			}),
+		);
+
+		await expect(
+			loadSubscriptionQuotas(integration, new AbortController().signal),
+		).resolves.toEqual([
+			{
+				providerID: "anthropic",
+				account: "claude@example.com",
+				connectionId: "claude",
+				rows: [
+					{
+						label: "5-hour limit",
+						window: "5h",
+						usedPercent: 12.5,
+						remaining: 87.5,
+						unit: "percent",
+						resetsAt: Date.UTC(2026, 11, 1, 5),
+					},
+					{
+						label: "Weekly limit",
+						window: "7d",
+						usedPercent: 40,
+						remaining: 60,
+						unit: "percent",
+						resetsAt: Date.UTC(2026, 11, 5),
+					},
+					{
+						label: "Weekly Sonnet limit",
+						window: "7d",
+						usedPercent: 3,
+						remaining: 97,
+						unit: "percent",
+						resetsAt: 0,
+					},
+				],
+			},
+		]);
+		const [url, init] = fetcher.mock.calls[0] ?? [];
+		expect(url).toBe("https://api.anthropic.com/api/oauth/usage");
+		expect(new Headers(init?.headers).get("authorization")).toBe(
+			"Bearer claude-token",
+		);
+		expect(new Headers(init?.headers).get("anthropic-beta")).toBe(
+			"oauth-2025-04-20",
+		);
+	});
 });
