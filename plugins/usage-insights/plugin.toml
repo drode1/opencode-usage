@@ -1,6 +1,6 @@
 id = "usage-insights"
 name = "My usage"
-version = "0.14.4"
+version = "0.14.5"
 contract = "1.19"
 entry = "init.js"
 description = "Project activity, session usage and provider limits"
