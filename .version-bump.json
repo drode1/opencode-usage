@@ -1,5 +1,5 @@
 {
-	"version": "0.14.3",
+	"version": "0.14.4",
 	"files": [
 		{
 			"path": "package.json",
@@ -18,5 +18,7 @@
 			"field": "version"
 		}
 	],
-	"artifacts": ["dist"]
+	"artifacts": [
+		"dist"
+	]
 }
