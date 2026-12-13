@@ -100,6 +100,15 @@ function sessionRows(resource, encode, project, from, to) {
 		.sort((a, b) => b.updated - a.updated);
 }
 
+const CACHE_VERSION = 1;
+const BUCKET_MS = 30 * 60_000;
+const EMPTY_TOKENS = {
+	input: 0,
+	output: 0,
+	reasoning: 0,
+	cache: { read: 0, write: 0 },
+};
+
 function tokenCount(t) {
 	return t.input + t.output + t.reasoning + t.cache.read + t.cache.write;
 }
@@ -203,6 +212,14 @@ module.exports = plugin.defineWindow((ctx) => {
 	const count = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 	let snapshotKey = "";
 	let usageScan;
+	// Per-session usage in 30-minute buckets, kept across reloads and restarts.
+	const usageCache = ctx.GetService("Store").Value("session-usage", null);
+	function saveUsage(owner, sessions) {
+		const saved = usageCache.Get();
+		const owners = saved?.v === CACHE_VERSION ? { ...saved.owners } : {};
+		owners[owner] = sessions;
+		usageCache.Set({ v: CACHE_VERSION, owners });
+	}
 	let snapshot = 0;
 	let rangeKey = "";
 	let ranges = [];
@@ -344,24 +361,26 @@ module.exports = plugin.defineWindow((ctx) => {
 			// Reported costs add up at once. Unreported ones keep tokens per model
 			// and are priced at render, so a price that loads later still applies.
 			function addStats(map, id, row) {
+				addUsage(
+					map,
+					id,
+					row.tokens,
+					row.cost,
+					`${row.model.providerID}/${row.model.id}`,
+				);
+			}
+			function addUsage(map, id, tokens = EMPTY_TOKENS, cost, model) {
 				const entry = map.get(id) ?? {
 					tokens: 0,
 					cost: 0,
 					priced: false,
 					unpriced: new Map(),
 				};
-				const tokens = row.tokens ?? {
-					input: 0,
-					output: 0,
-					reasoning: 0,
-					cache: { read: 0, write: 0 },
-				};
 				entry.tokens += tokenCount(tokens);
-				if (row.cost > 0) {
-					entry.cost += row.cost;
+				if (cost > 0) {
+					entry.cost += cost;
 					entry.priced = true;
 				} else {
-					const model = `${row.model.providerID}/${row.model.id}`;
 					const sum = entry.unpriced.get(model) ?? {
 						input: 0,
 						output: 0,
@@ -424,16 +443,54 @@ module.exports = plugin.defineWindow((ctx) => {
 			function credentialStats() {
 				const key = JSON.stringify([owner, snapshot, revision]);
 				if (usageScan?.key === key) return usageScan.totals ?? usageScan.status;
+				const end = snapshot;
+				const start = todayStart - 29 * dayMs;
+				const saved = usageCache.Get();
+				// Sessions unchanged since the last scan reuse their saved buckets;
+				// only new or updated ones load messages again.
+				const known =
+					saved?.v === CACHE_VERSION ? (saved.owners?.[owner] ?? {}) : {};
+				function tally(ids, source) {
+					const days = Array.from({ length: 14 }, () => new Map());
+					const month = new Map();
+					for (const id of ids) {
+						const cached = source[id];
+						if (!cached) continue;
+						for (const [
+							q,
+							account,
+							model,
+							cost,
+							input,
+							output,
+							read,
+							write,
+						] of cached[1]) {
+							const at = q * BUCKET_MS;
+							if (at < start || at >= end) continue;
+							const tokens = {
+								input,
+								output,
+								reasoning: 0,
+								cache: { read, write },
+							};
+							addUsage(month, account, tokens, cost, model);
+							const day = 13 + Math.floor((at - todayStart) / dayMs);
+							if (day >= 0) addUsage(days[day], account, tokens, cost, model);
+						}
+					}
+					return { days, month };
+				}
 				const entry = {
 					key,
 					status: "Loading session usage…",
-					totals: undefined,
+					totals: Object.keys(known).length
+						? tally(Object.keys(known), known)
+						: undefined,
 					processed: 0,
 					total: 0,
 				};
 				usageScan = entry;
-				const end = snapshot;
-				const start = todayStart - 29 * dayMs;
 				async function pages(path, visit) {
 					const seen = new Set();
 					let cursor;
@@ -461,8 +518,6 @@ module.exports = plugin.defineWindow((ctx) => {
 					} while (cursor);
 				}
 				async function scan() {
-					const days = Array.from({ length: 14 }, () => new Map());
-					const month = new Map();
 					const sessions = [];
 					await pages("/api/session?limit=50", (item) => {
 						if (
@@ -478,14 +533,26 @@ module.exports = plugin.defineWindow((ctx) => {
 							) > 0 ||
 								item.cost > 0)
 						)
-							sessions.push(item.id);
+							sessions.push(item);
 					});
-					entry.total = sessions.length;
-					let lastDraw = 0;
-					for (const id of sessions) {
+					const fresh = {};
+					const stale = [];
+					for (const item of sessions) {
+						const cached = known[item.id];
+						if (cached?.[0] === item.time.updated) fresh[item.id] = cached;
+						else stale.push(item);
+					}
+					const ids = sessions.map((item) => item.id);
+					entry.total = stale.length;
+					entry.totals = tally(ids, { ...known, ...fresh });
+					if (usageScan === entry) changed.Fire();
+					let lastDraw = system.Now();
+					let lastSave = 0;
+					for (const item of stale) {
+						const buckets = new Map();
 						for (const type of ["assistant", "compaction"]) {
 							await pages(
-								`/api/session/${server.EncodeUri(id)}/message?limit=200&type=${type}`,
+								`/api/session/${server.EncodeUri(item.id)}/message?limit=200&type=${type}`,
 								(msg) => {
 									const at = msg.time.completed ?? msg.time.created;
 									if (
@@ -493,28 +560,52 @@ module.exports = plugin.defineWindow((ctx) => {
 										!msg.model ||
 										!msg.tokens ||
 										at < start ||
-										at >= end ||
 										(type === "compaction" && msg.status !== "completed")
 									)
 										return;
+									const t = msg.tokens;
+									const q = Math.floor(at / BUCKET_MS);
 									const account = JSON.stringify([
 										msg.model.providerID,
 										msg.credentialID,
 									]);
-									addStats(month, account, msg);
-									const day = 13 + Math.floor((at - todayStart) / dayMs);
-									if (day >= 0) addStats(days[day], account, msg);
+									const model = `${msg.model.providerID}/${msg.model.id}`;
+									const priced = msg.cost > 0;
+									const id = JSON.stringify([q, account, model, priced]);
+									const row = buckets.get(id) ?? [
+										q,
+										account,
+										model,
+										0,
+										0,
+										0,
+										0,
+										0,
+									];
+									if (priced) row[3] += msg.cost;
+									row[4] += t.input;
+									row[5] += t.output + t.reasoning;
+									row[6] += t.cache.read;
+									row[7] += t.cache.write;
+									buckets.set(id, row);
 								},
 							);
 						}
+						fresh[item.id] = [item.time.updated, [...buckets.values()]];
 						entry.processed++;
-						if (system.Now() - lastDraw >= 500 || entry.processed === 1) {
-							entry.totals = { days, month };
+						if (entry.processed - lastSave >= 50) {
+							lastSave = entry.processed;
+							saveUsage(owner, { ...known, ...fresh });
+						}
+						if (system.Now() - lastDraw >= 500) {
+							entry.totals = tally(ids, { ...known, ...fresh });
 							lastDraw = system.Now();
 							if (usageScan === entry) changed.Fire();
 						}
 					}
-					return { days, month };
+					// Sessions gone from the list or out of the window drop out here.
+					saveUsage(owner, fresh);
+					return tally(ids, fresh);
 				}
 				scan()
 					.then((result) => {
@@ -528,7 +619,7 @@ module.exports = plugin.defineWindow((ctx) => {
 					.finally(() => {
 						if (usageScan === entry) changed.Fire();
 					});
-				return entry.status;
+				return entry.totals ?? entry.status;
 			}
 			const scope = `?location%5Bdirectory%5D=${server.EncodeUri(directory)}`;
 			const integrations = resource(`/api/integration${scope}`);

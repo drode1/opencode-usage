@@ -29,7 +29,7 @@ Module._load = function(id, ...args) {
 const register = require(process.argv[2]);
 const entries = [];
 register({
-	GetService: () => ({T:key=>key}), CreateSignal: () => ({}), BindHotState() {},
+	GetService: () => ({T:key=>key, Value:(_, d)=>({Get:()=>d, Set(){}})}), CreateSignal: () => ({}), BindHotState() {},
 	AddSlot: spec => entries.push(spec.id), AddPanel: spec => entries.push(spec.id), AddDialog: spec => entries.push(spec.id),
 	AddCommand: spec => entries.push(spec.id)
 });

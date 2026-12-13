@@ -2,6 +2,25 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { expect, it } from "vitest";
 
+interface MemoryStore {
+	Value(
+		name: string,
+		fallback: unknown,
+	): { Get(): unknown; Set(value: unknown): void };
+}
+
+function memoryStore(): MemoryStore {
+	const values = new Map<string, unknown>();
+	return {
+		Value: (name, fallback) => ({
+			Get: () => (values.has(name) ? values.get(name) : fallback),
+			Set: (value) => {
+				values.set(name, structuredClone(value));
+			},
+		}),
+	};
+}
+
 function activity() {
 	const module = { exports: {} };
 	runInNewContext(readFileSync("plugins/usage-insights/activity.js", "utf8"), {
@@ -217,6 +236,7 @@ it("зарегистрированная панель читает истори�
 			List: () => [session],
 		},
 		System: { Now: () => Date.UTC(2024, 2, 1, 12), UtcOffset: () => 0 },
+		Store: memoryStore(),
 		Server: {
 			RpcAsync: async (_id: string, method: string, input: object) => {
 				if (method === "applyReset") {
@@ -764,6 +784,8 @@ function createRuneProviders(options: {
 	language?: "en" | "ru";
 	now?: number;
 	prices?: Record<string, unknown>[];
+	store?: MemoryStore;
+	requests?: string[];
 }) {
 	const session = {
 		id: "fixture-session",
@@ -812,6 +834,7 @@ function createRuneProviders(options: {
 	const services = {
 		Server: {
 			async RequestAsync(_method: string, path: string) {
+				options.requests?.push(path);
 				const page = this.Resource(path);
 				return { ok: page.status === "ready", json: page.json };
 			},
@@ -921,6 +944,7 @@ function createRuneProviders(options: {
 		},
 		Composer: { Directory: () => "/fixture" },
 		System: { Now: () => now, UtcOffset: () => 0 },
+		Store: options.store ?? memoryStore(),
 		Dialog: {
 			ConfirmAsync: async () => false,
 			AlertAsync: async () => {},
@@ -1002,6 +1026,26 @@ it("оценивает неоплаченную провайдером рабо�
 	await draw();
 	const [card] = cards(await draw());
 	expect(textValues(card)).toContain("$17.00 · 17 tokens");
+});
+
+it("после перезапуска берёт неизменённые сессии из кэша и не грузит их сообщения", async () => {
+	const quotas = [
+		openaiAccount("cached", "conn-aaaaaa", "acct-a", [
+			quotaRow("Codex", 10, Date.UTC(2026, 11, 11)),
+		]),
+	];
+	const store = memoryStore();
+	const first: string[] = [];
+	await createRuneProviders({ quotas, store, requests: first }).draw();
+	expect(first.some((path) => path.includes("/message"))).toBe(true);
+	const second: string[] = [];
+	const { draw } = createRuneProviders({ quotas, store, requests: second });
+	await draw();
+	const [card] = cards(await draw());
+	expect(second.some((path) => path.includes("/message"))).toBe(false);
+	expect(textValues(card).some((value) => value.includes("17 tokens"))).toBe(
+		true,
+	);
 });
 
 it("показывает итоги провайдера в карточках Codex и не смешивает окна двух аккаунтов", async () => {
