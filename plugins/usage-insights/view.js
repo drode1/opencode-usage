@@ -183,8 +183,17 @@ function localizedViews(tr) {
 					size: 12.5,
 					weight: "semibold",
 					grow: 1,
+					minW: 0,
+					shrink: true,
+					wrap: true,
 				}),
-				ui.text(reset, { size: 12.5, color: "text-weak" }),
+				ui.text(reset, {
+					size: 12.5,
+					color: "text-weak",
+					minW: 0,
+					shrink: true,
+					wrap: true,
+				}),
 			]),
 			ui.box({ w: "full", h: 6, radius: 3, fill: "surface-3", clip: true }, [
 				ui.box({
@@ -228,14 +237,29 @@ function localizedViews(tr) {
 
 	function usageRow(label, value) {
 		return ui.row({ w: "full", align: "center", gap: 8 }, [
-			ui.text(label, { size: 13.2, weight: "semibold", grow: 1 }),
+			ui.text(label, {
+				size: 13.2,
+				weight: "semibold",
+				grow: 1,
+				minW: 0,
+				shrink: true,
+				wrap: true,
+			}),
 			typeof value === "string"
-				? ui.text(value, { size: 13.2, mono: true, noWrap: true })
+				? ui.text(value, {
+						size: 13.2,
+						mono: true,
+						minW: 0,
+						shrink: true,
+						wrap: true,
+					})
 				: value,
 		]);
 	}
 
 	function cardRows(cards, width = 0) {
+		if (width > 0 && width < 800)
+			return cards.map((card) => ui.row({ w: "full" }, [card]));
 		const size = width > 0 ? Math.floor((width - 24 - 8) / 2) : 0;
 		const cell = (card) =>
 			size > 0
@@ -261,7 +285,8 @@ function localizedViews(tr) {
 						weight: "semibold",
 						grow: 1,
 						minW: 0,
-						noWrap: true,
+						shrink: true,
+						wrap: true,
 					})
 				: title;
 		return ui.col(

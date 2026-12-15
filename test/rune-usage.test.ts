@@ -39,6 +39,68 @@ function activity() {
 	};
 }
 
+it("переносит содержимое карточек и показывает одну колонку на узкой панели", () => {
+	type Node = {
+		type: string;
+		props: Record<string, unknown>;
+		children: Node[];
+		text?: string;
+	};
+	const node =
+		(type: string) =>
+		(props: Record<string, unknown>, children: Node[] = []): Node => ({
+			type,
+			props,
+			children,
+		});
+	const ui = {
+		row: node("row"),
+		col: node("col"),
+		box: node("box"),
+		icon: node("icon"),
+		text: (text: string, props: Record<string, unknown>): Node => ({
+			type: "text",
+			text,
+			props,
+			children: [],
+		}),
+		hex: (color: string) => color,
+	};
+	const module = { exports: {} };
+	runInNewContext(readFileSync("plugins/usage-insights/view.js", "utf8"), {
+		module,
+		require: (id: string) => (id === "./activity" ? activity() : ui),
+	});
+	const { usageCard, quotaBar, usageRow, cardRows } = module.exports as {
+		usageCard: (
+			title: string,
+			icon: string,
+			badge: null,
+			bars: Node[],
+			rows: Node[],
+		) => Node;
+		quotaBar: (label: string, percent: number, reset: string) => Node;
+		usageRow: (label: string, value: string) => Node;
+		cardRows: (cards: Node[], width: number) => Node[];
+	};
+	const title = "Anthropic · very-long-account-name@example.com";
+	const bar = quotaBar("Monthly limit", 100, "Dec 23, 2026 14:00");
+	const row = usageRow("Last 30 days", "$371.6802 · 102M tokens");
+	const card = usageCard(title, "icon", null, [bar], [row]);
+	const heading = card.children[0].children[1];
+	expect(heading.text).toBe(title);
+	for (const text of [heading, ...bar.children[0].children, ...row.children])
+		expect(text.props).toMatchObject({ wrap: true, minW: 0, shrink: true });
+	for (const width of [320, 590, 799]) {
+		const rows = cardRows([card, card, card], width);
+		expect(rows).toHaveLength(3);
+		expect(rows.every((item) => item.children.length === 1)).toBe(true);
+	}
+	const wide = cardRows([card, card, card], 800);
+	expect(wide).toHaveLength(2);
+	expect(wide[0].children).toHaveLength(2);
+});
+
 it("показывает 365 дней, отделяет месяцы и считает шаги, включая несколько за день", () => {
 	const today = Date.UTC(2024, 2, 1) / 86400000;
 	const days = activity().calendar(today, [

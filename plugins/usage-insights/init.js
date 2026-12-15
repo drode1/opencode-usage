@@ -1035,6 +1035,9 @@ module.exports = plugin.defineWindow((ctx) => {
 									ui.box(
 										{
 											clip: true,
+											grow: 1,
+											minW: 0,
+											shrink: true,
 											label: row.title,
 											role: "link",
 											cursor: "pointer",
@@ -1050,7 +1053,8 @@ module.exports = plugin.defineWindow((ctx) => {
 											ui.text(row.title, {
 												size: 15,
 												weight: "semibold",
-												noWrap: true,
+												w: "full",
+												wrap: true,
 											}),
 										],
 									),
