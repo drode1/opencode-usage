@@ -843,6 +843,9 @@ function openaiAccount(
 
 function createRuneProviders(options: {
 	quotas: Record<string, unknown>[];
+	quotaRpc?: () => Promise<unknown>;
+	quotaRetry?: () => Promise<unknown>;
+	timers?: Array<() => void>;
 	language?: "en" | "ru";
 	now?: number;
 	prices?: Record<string, unknown>[];
@@ -895,7 +898,20 @@ function createRuneProviders(options: {
 	};
 	const services = {
 		Server: {
-			async RequestAsync(_method: string, path: string) {
+			async RequestAsync(
+				method: string,
+				path: string,
+				body?: unknown,
+				scope?: unknown,
+			) {
+				if (method === "POST") {
+					expect(path).toBe(
+						"/api/rpc/my-usage-subscriptions/quotas?location%5Bdirectory%5D=%2Ffixture",
+					);
+					expect(body).toEqual({ input: {} });
+					expect(scope).toEqual({ server: session.serverId });
+					return options.quotaRetry?.();
+				}
 				options.requests?.push(path);
 				const page = this.Resource(path);
 				return { ok: page.status === "ready", json: page.json };
@@ -905,6 +921,7 @@ function createRuneProviders(options: {
 					return { ok: true, json: { output: "applied" } };
 				if (method === "prices")
 					return { ok: true, json: { output: options.prices ?? [] } };
+				if (options.quotaRpc) return options.quotaRpc();
 				return { ok: true, json: { output: options.quotas } };
 			},
 			EncodeUri: (value: string) => encodeURIComponent(value),
@@ -1028,13 +1045,18 @@ function createRuneProviders(options: {
 		},
 	};
 	let render: ((view: unknown, props: unknown) => RuneNode) | undefined;
+	let closePanel: (() => void) | undefined;
 	const ctx = {
 		GetService: (name: keyof typeof services) => services[name],
 		CreateSignal: () => ({ Fire() {} }),
 		BindHotState() {},
 		AddSlot: () => ({ Refresh() {} }),
-		AddPanel(panel: { render: (view: unknown, props: unknown) => RuneNode }) {
+		AddPanel(panel: {
+			render: (view: unknown, props: unknown) => RuneNode;
+			onClose: () => void;
+		}) {
 			render = panel.render;
+			closePanel = panel.onClose;
 		},
 		AddDialog() {},
 		AddCommand() {},
@@ -1046,7 +1068,15 @@ function createRuneProviders(options: {
 		const module = { exports: {} as Record<string, unknown> };
 		runInNewContext(
 			readFileSync("plugins/usage-insights/" + id + ".js", "utf8"),
-			{ module, require: load, Intl: undefined },
+			{
+				module,
+				require: load,
+				Intl: undefined,
+				setTimeout: (fn: () => void, ms: number) => {
+					expect(ms).toBe(1000);
+					options.timers?.push(fn);
+				},
+			},
 		);
 		return module.exports;
 	}
@@ -1065,9 +1095,97 @@ function createRuneProviders(options: {
 		await new Promise((resolve) => setImmediate(resolve));
 		return render(view, props);
 	}
-	return { draw };
+	return { draw, close: () => closePanel?.() };
 }
 
+it("повторяет запрос квот с каталогом проекта и кэширует успешный ответ", async () => {
+	const timers: Array<() => void> = [];
+	let calls = 0;
+	const { draw } = createRuneProviders({
+		quotas: [],
+		timers,
+		quotaRpc: async () => {
+			calls++;
+			return { ok: false, status: 400 };
+		},
+		quotaRetry: async () => ({
+			ok: true,
+			json: {
+				output: [openaiAccount("restored", "conn-aaaaaa", "acct-a", [])],
+			},
+		}),
+	});
+	expect(textValues(await draw())).toContain("Loading subscription quotas…");
+	expect(timers).toHaveLength(1);
+	await timers.shift()?.();
+	expect(textValues(await draw()).join(" ")).toContain("restored");
+	expect(calls).toBe(1);
+	expect(timers).toHaveLength(0);
+});
+
+it("отменяет отложенный повтор при закрытии панели", async () => {
+	const timers: Array<() => void> = [];
+	let retries = 0;
+	const { draw, close } = createRuneProviders({
+		quotas: [],
+		timers,
+		quotaRpc: async () => ({ ok: false, status: 500 }),
+		quotaRetry: async () => ++retries,
+	});
+	await draw();
+	expect(timers).toHaveLength(1);
+	close();
+	timers[0]();
+	expect(retries).toBe(0);
+});
+it("ограничивает повтор квот и скрывает содержимое ошибки", async () => {
+	const timers: Array<() => void> = [];
+	const { draw } = createRuneProviders({
+		quotas: [],
+		timers,
+		language: "ru",
+		quotaRpc: async () => {
+			throw Error("private");
+		},
+		quotaRetry: async () => ({
+			ok: false,
+			status: 400,
+			json: { type: "rpc.unavailable", message: "private" },
+		}),
+	});
+	await draw();
+	await timers.shift()?.();
+	const text = textValues(await draw()).join(" ");
+	expect(text).toContain("HTTP 400 (rpc.unavailable)");
+	expect(text).not.toContain("private");
+	expect(text).toContain("Обновить");
+	expect(timers).toHaveLength(0);
+});
+
+it("не повторяет отказ в доступе и обновляет квоты вручную", async () => {
+	const timers: Array<() => void> = [];
+	let calls = 0;
+	const { draw } = createRuneProviders({
+		quotas: [],
+		timers,
+		quotaRpc: async () =>
+			++calls === 1
+				? { ok: false, status: 403 }
+				: { ok: true, json: { output: [] } },
+	});
+	const tree = await draw();
+	expect(textValues(tree).join(" ")).toContain("HTTP 403");
+	expect(timers).toHaveLength(0);
+	walk(tree, (node) => {
+		if (
+			node.props.text === "Refresh" &&
+			typeof node.props.onPress === "function"
+		)
+			node.props.onPress();
+	});
+	expect(textValues(await draw()).join(" ")).not.toContain("HTTP 403");
+	expect(calls).toBe(2);
+});
 it("оценивает неоплаченную провайдером работу аккаунта по прайсу models.dev", async () => {
 	const { draw } = createRuneProviders({
 		quotas: [

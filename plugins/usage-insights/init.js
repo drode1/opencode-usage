@@ -154,26 +154,60 @@ module.exports = plugin.defineWindow((ctx) => {
 	let resetPending = false;
 	function quotas(owner, directory, now) {
 		const key = JSON.stringify([owner, directory, revision]);
-		if (subscriptions?.key === key && now - subscriptions.at < 300000)
+		if (
+			subscriptions?.key === key &&
+			now - subscriptions.at < (subscriptions.error ? 30000 : 300000)
+		)
 			return subscriptions;
-		const entry = { key, at: now, rows: undefined, failed: false };
+		const entry = { key, at: now, rows: undefined, error: "" };
 		subscriptions = entry;
-		server
-			.RpcAsync(
-				"my-usage-subscriptions",
-				"quotas",
-				{},
-				{ server: owner, directory },
-			)
-			.then((response) => {
-				const rows = response.json?.output ?? response.json;
-				if (!response.ok || !Array.isArray(rows)) throw Error();
+		function load(retry) {
+			if (subscriptions !== entry) return;
+			let request;
+			try {
+				request = retry
+					? server.RequestAsync(
+							"POST",
+							`/api/rpc/my-usage-subscriptions/quotas?location%5Bdirectory%5D=${server.EncodeUri(directory)}`,
+							{ input: {} },
+							{ server: owner },
+						)
+					: server.RpcAsync(
+							"my-usage-subscriptions",
+							"quotas",
+							{},
+							{ server: owner, directory },
+						);
+			} catch {
+				// Transport errors may contain credentials. Only show safe diagnostics.
+				finish(null, retry);
+				return;
+			}
+			request.then(
+				(response) => finish(response, retry),
+				() => finish(null, retry),
+			);
+		}
+		function finish(response, retry) {
+			if (subscriptions !== entry) return;
+			const rows = response?.json?.output ?? response?.json;
+			if (response?.ok && Array.isArray(rows)) {
 				entry.rows = rows;
-			})
-			.catch(() => {
-				entry.failed = true;
-			})
-			.finally(() => changed.Fire());
+			} else if (!retry && ![401, 403, 429].includes(response?.status)) {
+				setTimeout(() => load(true), 1000);
+				return;
+			} else {
+				const type = response?.json?.type;
+				entry.error = response?.ok
+					? tr("Invalid quota response")
+					: response?.status
+						? `HTTP ${response.status}${typeof type === "string" && /^rpc\.[a-z_]{1,40}$/.test(type) ? ` (${type})` : ""}`
+						: tr("No server response");
+			}
+			entry.at = system.Now();
+			changed.Fire();
+		}
+		load(false);
 		return entry;
 	}
 	// models.dev list prices for models whose provider reports no price.
@@ -737,9 +771,14 @@ module.exports = plugin.defineWindow((ctx) => {
 					),
 				);
 			}
-			if (subs?.failed)
-				failure("Could not load subscription quotas. Try Refresh.");
-			else if (!subs?.rows) loading(tr("Loading subscription quotas…"));
+			if (subs?.error) {
+				failed = true;
+				line(
+					tr("Could not load subscription quotas: {{reason}}. Try Refresh.", {
+						reason: subs.error,
+					}),
+				);
+			} else if (!subs?.rows) loading(tr("Loading subscription quotas…"));
 			function quotaTitle(account) {
 				if (account.providerID === "openai") return "OpenAI (Codex)";
 				return account.providerID === "anthropic" ? "Anthropic" : "Cursor";
@@ -1179,6 +1218,7 @@ module.exports = plugin.defineWindow((ctx) => {
 		);
 	}
 	function refresh() {
+		subscriptions = undefined;
 		revision++;
 		listPrices = new Map();
 		listPriceRequest = null;
