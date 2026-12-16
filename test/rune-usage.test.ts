@@ -1123,6 +1123,22 @@ it("повторяет запрос квот с каталогом проект�
 	expect(timers).toHaveLength(0);
 });
 
+it("показывает отказ Rune до отправки RPC без повторного POST", async () => {
+	const timers: Array<() => void> = [];
+	const { draw } = createRuneProviders({
+		quotas: [],
+		timers,
+		quotaRpc: async () => {
+			throw Error(
+				'Server.RpcAsync: plugin "usage-insights" does not declare required capability "server-write" in plugin.toml',
+			);
+		},
+	});
+	expect(textValues(await draw()).join(" ")).toContain(
+		"requires server-write permission",
+	);
+	expect(timers).toHaveLength(0);
+});
 it("отменяет отложенный повтор при закрытии панели", async () => {
 	const timers: Array<() => void> = [];
 	let retries = 0;

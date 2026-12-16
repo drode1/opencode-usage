@@ -17,6 +17,7 @@ with open("package.json") as f:
     version = json.load(f)["version"]
 assert (manifest["id"], manifest["entry"], manifest["contract"], manifest["version"]) == (
     "usage-insights", "init.js", "1.19", version)
+assert manifest.get("capabilities") == ["server-write"], "Quota RPCs require server-write"
 PY
 node - "$tmp/usage-insights/init.js" <<'JS'
 const Module = require("node:module");

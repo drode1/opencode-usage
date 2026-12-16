@@ -178,20 +178,26 @@ module.exports = plugin.defineWindow((ctx) => {
 							{},
 							{ server: owner, directory },
 						);
-			} catch {
+			} catch (error) {
 				// Transport errors may contain credentials. Only show safe diagnostics.
-				finish(null, retry);
+				finish(null, retry, error);
 				return;
 			}
 			request.then(
 				(response) => finish(response, retry),
-				() => finish(null, retry),
+				(error) => finish(null, retry, error),
 			);
 		}
-		function finish(response, retry) {
+		function finish(response, retry, error = undefined) {
 			if (subscriptions !== entry) return;
 			const rows = response?.json?.output ?? response?.json;
-			if (response?.ok && Array.isArray(rows)) {
+			if (
+				String(error ?? response?.error).includes(
+					'required capability "server-write"',
+				)
+			) {
+				entry.error = tr("My usage requires server-write permission");
+			} else if (response?.ok && Array.isArray(rows)) {
 				entry.rows = rows;
 			} else if (!retry && ![401, 403, 429].includes(response?.status)) {
 				setTimeout(() => load(true), 1000);
@@ -202,7 +208,10 @@ module.exports = plugin.defineWindow((ctx) => {
 					? tr("Invalid quota response")
 					: response?.status
 						? `HTTP ${response.status}${typeof type === "string" && /^rpc\.[a-z_]{1,40}$/.test(type) ? ` (${type})` : ""}`
-						: tr("No server response");
+						: response?.error?.endsWith("is not connected") ||
+								response?.error === "This window has no server"
+							? tr("Server disconnected")
+							: tr("No server response");
 			}
 			entry.at = system.Now();
 			changed.Fire();

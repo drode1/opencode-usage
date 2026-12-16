@@ -17,6 +17,8 @@
 
 Скопируйте папку `plugins/usage-insights` из тега выпуска целиком в `<data>/plugins/usage-insights`. В macOS каталог `<data>` — `~/Library/Application Support/rune-opencode`. При первом запуске подтвердите включение плагина и проверьте запись `usage-insights` в **Settings › Extensions › Plugins**.
 
+Подтвердите разрешение `server-write` для My usage. Rune требует его для вызовов RPC через POST, включая чтение квот и цен. Сброс кредита Codex по-прежнему требует отдельного подтверждения в панели.
+
 ### Серверный пакет
 
 Подключите пакет по точному тегу выпуска в `~/Library/Application Support/rune-opencode/opencode.json`:
