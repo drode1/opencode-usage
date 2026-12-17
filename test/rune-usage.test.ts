@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { expect, it } from "vitest";
@@ -344,6 +345,12 @@ it("зарегистрированная панель читает истори�
 				};
 			},
 			EncodeUri: encodeURIComponent,
+			async RequestAsync(_method: string, path: string) {
+				const page = this.Resource(path, 0, false, {
+					server: session.serverId,
+				});
+				return { ok: page.status === "ready", json: page.json };
+			},
 			Resource(path: string, _rev: number, _items: boolean, options: object) {
 				const url = new URL(path, "https://fixture.invalid");
 				if (url.pathname === "/api/session")
@@ -590,6 +597,8 @@ it("зарегистрированная панель читает истори�
 	}
 	buttons.get("Sessions")?.();
 	render(view, props);
+	await new Promise((resolve) => setImmediate(resolve));
+	render(view, props);
 	expect
 		.soft(
 			[...sessionLinks.keys()].filter((name) =>
@@ -603,9 +612,12 @@ it("зарегистрированная панель читает истори�
 	selectPeriod({ value: "today" });
 	cells.length = 0;
 	render(view, props);
+	await new Promise((resolve) => setImmediate(resolve));
+	render(view, props);
 	expect(cells).toContain("No session usage in this period.");
 	selectPeriod({ value: "7d" });
 	render(view, props);
+	await new Promise((resolve) => setImmediate(resolve));
 	buttons.get("Sessions")?.();
 	cells.length = 0;
 	render(view, props);
@@ -851,6 +863,7 @@ function createRuneProviders(options: {
 	prices?: Record<string, unknown>[];
 	store?: MemoryStore;
 	requests?: string[];
+	history?: (url: URL) => { data: unknown[]; cursor: { next: string | null } };
 }) {
 	const session = {
 		id: "fixture-session",
@@ -913,6 +926,11 @@ function createRuneProviders(options: {
 					return options.quotaRetry?.();
 				}
 				options.requests?.push(path);
+				if (options.history)
+					return {
+						ok: true,
+						json: options.history(new URL(path, "https://fixture.invalid")),
+					};
 				const page = this.Resource(path);
 				return { ok: page.status === "ready", json: page.json };
 			},
@@ -1098,6 +1116,116 @@ function createRuneProviders(options: {
 	return { draw, close: () => closePanel?.() };
 }
 
+it("сохраняет точные итоги 20 000 сессий и 75 МиБ сообщений при лимите кучи 64 МиБ", () => {
+	const child = spawnSync(
+		process.execPath,
+		["--max-heap-size=64", "test/rune-usage-memory.mjs"],
+		{ encoding: "utf8", timeout: 15000 },
+	);
+	expect(child.status, child.error?.message ?? child.stderr).toBe(0);
+}, 20000);
+
+it("читает историю без Resource, суммирует обе страницы и открывает последнюю сессию", async () => {
+	const now = Date.UTC(2026, 11, 10, 12);
+	const yesterday = now - 86400000;
+	const requests: string[] = [];
+	const { draw } = createRuneProviders({
+		now,
+		quotas: [],
+		requests,
+		history(url) {
+			const next = url.searchParams.get("cursor");
+			const page = (data: unknown[], more = false) => ({
+				data,
+				cursor: { next: more ? "next/+" : null },
+			});
+			if (url.pathname === "/api/session") {
+				if (next)
+					return page([
+						{
+							id: "child",
+							parentID: "fixture-session",
+							time: { created: now - 10, updated: now - 1 },
+							cost: 2,
+						},
+						{
+							id: "fixture-session",
+							time: { created: 0, updated: now },
+							title: "Root",
+						},
+						{
+							id: "last",
+							title: "Last",
+							time: { created: yesterday, updated: yesterday },
+							cost: 5,
+						},
+					]);
+				return page(
+					Array.from({ length: 50 }, (_, i) => ({
+						id: String(i),
+						title: `Session ${i}`,
+						time: { created: now - 10, updated: now - 2 },
+						cost: 1,
+					})),
+					true,
+				);
+			}
+			const type = url.searchParams.get("type");
+			if (type === "compaction")
+				return page([
+					{ type, status: "completed", time: { created: now - 2 }, cost: 4 },
+					{ type, status: "running", time: { created: now - 3 }, cost: 100 },
+				]);
+			return page(
+				[
+					{
+						type,
+						time: { created: next ? yesterday : now - 1 },
+						cost: next ? 8 : 1,
+					},
+					{ type, time: { created: now }, cost: 100 },
+				],
+				!next,
+			);
+		},
+	});
+	function press(tree: RuneNode, label: string) {
+		let fn: unknown;
+		walk(tree, (n) => {
+			if (n.props.text === label) fn = n.props.onPress;
+		});
+		(fn as () => void)();
+	}
+	press(await draw(), "Sessions");
+	const tree = await draw();
+	expect(textValues(tree)).toEqual(
+		expect.arrayContaining(["Fixture", "$15.00", "1–50 / 51"]),
+	);
+	expect(textValues(tree)).not.toContain("Last");
+	expect(requests).toHaveLength(5);
+	expect(
+		requests
+			.filter((path) => path.includes("/message"))
+			.every((path) => path.includes("limit=10")),
+	).toBe(true);
+	expect(requests[3]).toContain("cursor=next%2F%2B");
+	press(tree, "Next");
+	const last = await draw();
+	expect(textValues(last)).toEqual(
+		expect.arrayContaining(["Last", "Previous", "51–51 / 51"]),
+	);
+	expect(requests).toHaveLength(5);
+	walk(last, (n) => {
+		if (n.type === "select")
+			(n.props.onChange as (e: { value: string }) => void)({ value: "today" });
+	});
+	const today = textValues(await draw());
+	expect(today).toContain("$7.00");
+	expect(today).toContain("Session 0");
+	expect(today).not.toContain("Next");
+	expect(today).not.toContain("Last");
+});
+
 it("повторяет запрос квот с каталогом проекта и кэширует успешный ответ", async () => {
 	const timers: Array<() => void> = [];
 	let calls = 0;
@@ -1233,7 +1361,10 @@ it("после перезапуска берёт неизменённые сес
 	const store = memoryStore();
 	const first: string[] = [];
 	await createRuneProviders({ quotas, store, requests: first }).draw();
-	expect(first.some((path) => path.includes("/message"))).toBe(true);
+	expect(first.filter((path) => path.includes("/message"))).toEqual([
+		"/api/session/s/message?limit=10&type=assistant&order=desc",
+		"/api/session/s/message?limit=10&type=compaction&order=desc",
+	]);
 	const second: string[] = [];
 	const { draw } = createRuneProviders({ quotas, store, requests: second });
 	await draw();
