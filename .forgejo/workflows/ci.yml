@@ -17,19 +17,42 @@ jobs:
       proof: ${{ steps.wasm.outputs.proof }}
     runs-on: ubuntu-latest
     container:
-      image: node:24-bookworm
+      image: rust:1.100.1-bookworm@sha256:06c6f058ead65e977c85a8efe6896e543d0785db44c185831733b58ec74084cd
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.1"
+      RUSTUP_AUTO_INSTALL: "0"
     steps:
-      - name: Install system tools
+      - name: Add WASM target to the installed Rust toolchain
         run: |
           set -euo pipefail
-          apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bash ca-certificates curl git python3
+          rustup toolchain list | cut -d ' ' -f1 | grep -Fx "$RUSTUP_TOOLCHAIN-$(uname -m)-unknown-linux-gnu"
+          test "$(rustc --version | cut -d ' ' -f2)" = "$RUSTUP_TOOLCHAIN"
+          rustup target add --toolchain "$RUSTUP_TOOLCHAIN" wasm32-unknown-unknown
+      - name: Install verified Node.js before checkout
+        run: |
+          set -euo pipefail
+          version=24.24.0
+          case "$(uname -m)" in
+            x86_64) arch=x64; sha=e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17 ;;
+            aarch64) arch=arm64; sha=1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31 ;;
+            *) echo 'Unsupported Node.js architecture' >&2; exit 1 ;;
+          esac
+          archive=$(mktemp)
+          trap 'rm -f -- "$archive"' EXIT
+          curl -fsS --retry 2 "https://nodejs.org/dist/v$version/node-v$version-linux-$arch.tar.xz" -o "$archive"
+          printf '%s  %s\n' "$sha" "$archive" | sha256sum --check
+          tar -xJf "$archive" -C /usr/local --strip-components=1 --no-same-owner
+          test "$(node --version)" = "v$version"
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install locked dependencies
-        run: bash .deploy/setup-ci.sh
+        run: |
+          set -euo pipefail
+          channel=$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
+          test "$channel" = "$RUSTUP_TOOLCHAIN"
+          npm ci
       - name: Check
         id: check
         run: |
