@@ -5,115 +5,103 @@ const { localizedViews } = require("./view");
 const tabs = ["Providers", "Sessions", "Activity"];
 const { calendar, localDay, activityRanges } = require("./activity");
 
-// History pages can contain large tool results. Fold each response before requesting the next.
-const MESSAGE_LIMIT = 10;
+// One scan per window. Rune returns both text and json even for an async
+// request, so only this compact RPC may supply history to the window.
 const SESSION_PAGE = 50;
+const PARTIAL = "Partial usage. Some history is unavailable.";
+const UNAVAILABLE = "History unavailable. Check the server plugin and refresh.";
 
-function pageReader(server, owner, active) {
-	return async function pages(path, visit) {
-		const seen = new Set();
-		let cursor;
-		do {
-			if (!active()) throw Error();
-			const query = cursor
-				? `&cursor=${server.EncodeUri(cursor)}`
-				: "&order=desc";
-			const response = await server.RequestAsync(
-				"GET",
-				path + query,
-				undefined,
-				{ server: owner },
+async function loadHistory(server, scope, input, entry, active, redraw) {
+	let cursor;
+	let received = false;
+	const totals = entry.totals;
+	const limit = input.days ? 4096 : 25000;
+	let lastDraw = 0;
+	try {
+		for (let page = 0; page < 10000; page++) {
+			if (!active()) return;
+			const response = await server.RpcAsync(
+				"my-usage-history",
+				"page",
+				cursor ? { ...input, cursor } : input,
+				scope,
 			);
+			if (!active()) return;
+			entry.legacy =
+				!received &&
+				!response.ok &&
+				[400, 404].includes(response.status) &&
+				response.json?.type === "rpc.unavailable";
+			const data = response.json?.output ?? response.json;
+			const rows = input.days ? data?.accounts : data?.sessions;
 			if (
-				!active() ||
 				!response.ok ||
-				!Array.isArray(response.json?.data) ||
-				!response.json.cursor
+				!["ok", "partial"].includes(data?.status) ||
+				!Array.isArray(rows) ||
+				rows.length > 64
 			)
 				throw Error();
-			for (const item of response.json.data) visit(item);
-			cursor = response.json.cursor.next;
-			if (cursor && seen.has(cursor)) throw Error();
-			seen.add(cursor);
-		} while (cursor);
-	};
-}
-
-function messagePath(server, id, type) {
-	return `/api/session/${server.EncodeUri(id)}/message?limit=${MESSAGE_LIMIT}&type=${type}`;
-}
-
-async function sessionRows(server, pages, project, from, to, progress) {
-	const parents = new Map();
-	await pages(
-		`/api/session?limit=50&project=${server.EncodeUri(project)}`,
-		({ id, parentID, title, time, tokens, cost }) => {
-			parents.set(id, { id, parentID, title, time, tokens, cost });
-		},
-	);
-	const totals = new Map();
-	let done = 0;
-	for (const session of parents.values()) {
-		done++;
-		if (session.time.created >= to || session.time.updated < from) continue;
-		let root = session;
-		const ancestors = new Set();
-		while (parents.has(root.parentID) && !ancestors.has(root.id)) {
-			ancestors.add(root.id);
-			root = parents.get(root.parentID);
-		}
-		const row = totals.get(root.id) ?? {
-			id: root.id,
-			title: root.title || root.id,
-			updated: 0,
-			tokens: 0,
-			cached: 0,
-			cost: 0,
-		};
-		let hasUsage = false;
-		function add(item) {
-			const t = item.tokens;
-			if (t) {
-				const count = tokenCount(t);
-				if (count) hasUsage = true;
-				row.tokens += count;
-				row.cached += t.cache.read;
+			entry.partial ||= data.status === "partial";
+			for (const row of rows) {
+				const key = input.days
+					? JSON.stringify([
+							row.providerID,
+							row.credentialID,
+							row.model,
+							row.day,
+							row.cost === undefined ? null : row.cost > 0,
+						])
+					: row.id;
+				const prev = totals.get(key);
+				if (!prev) {
+					if (totals.size >= limit) throw Error();
+					totals.set(key, { ...row });
+				} else {
+					for (const name of input.days
+						? ["cost", "input", "output", "read", "write"]
+						: ["cost", "tokens", "cached"]) {
+						if (row[name] !== undefined)
+							prev[name] = (prev[name] ?? 0) + row[name];
+					}
+					if (!input.days) prev.updated = Math.max(row.updated, prev.updated);
+				}
 			}
-			if (item.cost) hasUsage = true;
-			row.cost += item.cost ?? 0;
-		}
-		if (session.time.created >= from && session.time.updated < to) add(session);
-		else
-			for (const type of ["assistant", "compaction"]) {
-				await pages(messagePath(server, session.id, type), (m) => {
-					const at =
-						type === "assistant"
-							? (m.time.completed ?? m.time.created)
-							: m.time.created;
-					if (
-						m.type === type &&
-						!(type === "compaction" && m.status === "running") &&
-						at >= from &&
-						at < to
-					)
-						add(m);
-				});
+			received = true;
+			const next = data.cursor;
+			if (!next) {
+				entry.status = entry.partial ? PARTIAL : "";
+				return;
 			}
-		if (hasUsage) {
-			row.updated = Math.max(row.updated, session.time.updated);
-			totals.set(row.id, row);
+			if (
+				!Number.isSafeInteger(next.row) ||
+				!Number.isSafeInteger(next.seq) ||
+				(cursor &&
+					(next.row > cursor.row ||
+						(next.row === cursor.row && next.seq <= cursor.seq)))
+			)
+				throw Error();
+			cursor = next;
+			const now = entry.now();
+			if (now - lastDraw >= 500) {
+				lastDraw = now;
+				entry.rows = [...totals.values()];
+				entry.status = "Loading partial usage…";
+				redraw();
+			}
 		}
-		progress(totals, done, parents.size);
+		throw Error();
+	} catch {
+		entry.status = received ? PARTIAL : UNAVAILABLE;
+	} finally {
+		if (active()) {
+			entry.rows = [...totals.values()];
+			totals.clear();
+			if (!input.days) entry.rows.sort((a, b) => b.updated - a.updated);
+			redraw();
+		}
 	}
-	return sortedRows(totals);
 }
 
-function sortedRows(totals) {
-	return [...totals.values()].sort((a, b) => b.updated - a.updated);
-}
-
-const CACHE_VERSION = 1;
-const BUCKET_MS = 30 * 60_000;
 const EMPTY_TOKENS = {
 	input: 0,
 	output: 0,
@@ -266,16 +254,71 @@ module.exports = plugin.defineWindow((ctx) => {
 	}
 	const count = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 	let snapshotKey = "";
-	let usageScan;
-	let projectScan;
-	// Per-session usage in 30-minute buckets, kept across reloads and restarts.
-	const usageCache = ctx.GetService("Store").Value("session-usage", null);
-	function saveUsage(owner, sessions) {
-		const saved = usageCache.Get();
-		const owners = saved?.v === CACHE_VERSION ? { ...saved.owners } : {};
-		owners[owner] = sessions;
-		usageCache.Set({ v: CACHE_VERSION, owners });
+	let scan;
+	// RpcAsync cannot be interrupted. Drop retained rows immediately and keep
+	// only the latest selection while a previous request is settling.
+	let running = false;
+	function cancelHistory() {
+		if (!scan) return;
+		scan.totals.clear();
+		scan.rows = [];
+		scan = undefined;
 	}
+	async function drain() {
+		if (running) return;
+		running = true;
+		try {
+			while (scan?.pending) {
+				const entry = scan;
+				entry.pending = false;
+				await loadHistory(
+					server,
+					entry.scope,
+					entry.input,
+					entry,
+					() => scan === entry,
+					() => changed.Fire(),
+				);
+			}
+		} finally {
+			running = false;
+		}
+	}
+	function history(owner, directory, session, from, days = undefined) {
+		const key = JSON.stringify([
+			owner,
+			directory,
+			session.id,
+			session.projectId,
+			from,
+			snapshot,
+			days,
+			revision,
+		]);
+		if (scan?.key === key) return scan;
+		cancelHistory();
+		const entry = {
+			key,
+			pending: true,
+			totals: new Map(),
+			scope: { server: owner, directory, timeout: 15 },
+			input: {
+				sessionID: session.id,
+				from,
+				to: snapshot,
+				...(days ? { days } : {}),
+			},
+			rows: [],
+			offset: 0,
+			status: "Loading session usage…",
+			partial: false,
+			now: () => system.Now(),
+		};
+		scan = entry;
+		drain();
+		return entry;
+	}
+
 	let snapshot = 0;
 	let rangeKey = "";
 	let ranges = [];
@@ -293,8 +336,20 @@ module.exports = plugin.defineWindow((ctx) => {
 		const tab = selected[key] ?? tabs[0];
 		const now = system.Now();
 		const today = localDay(now, system.UtcOffset(now));
-		const stamp = JSON.stringify([key, today, period, revision]);
+		const stamp = JSON.stringify([
+			key,
+			session?.id,
+			session?.projectId,
+			today,
+			period,
+			revision,
+		]);
 		if (stamp !== snapshotKey) {
+			cancelHistory();
+			if (snapshotKey) {
+				listPrices = new Map();
+				listPriceRequest = null;
+			}
 			snapshotKey = stamp;
 			snapshot = now;
 		}
@@ -311,13 +366,14 @@ module.exports = plugin.defineWindow((ctx) => {
 					: period === "7d"
 						? 6
 						: 0;
-		const midnight = (today - jump) * 86400000;
-		const guess = midnight - system.UtcOffset(midnight) * 1000;
-		const from = midnight - system.UtcOffset(guess) * 1000;
+		function midnightAt(delta) {
+			const midnight = (today - delta) * 86400000;
+			const guess = midnight - system.UtcOffset(midnight) * 1000;
+			return midnight - system.UtcOffset(guess) * 1000;
+		}
+		const from = midnightAt(jump);
 		const project = session?.projectId;
-		const current =
-			session && resource(`/api/session/${server.EncodeUri(session.id)}`);
-		const info = current?.status === "ready" ? current.json?.data : null;
+		if (!owner || !directory || !session || tab === "Activity") cancelHistory();
 		const nodes = [];
 		const line = (text) => nodes.push(ui.text(text));
 		let failed = false;
@@ -353,6 +409,7 @@ module.exports = plugin.defineWindow((ctx) => {
 						size: "small",
 						variant: name === tab ? "contrast" : "ghost",
 						onPress: view.Handler(() => {
+							if (tab !== name) cancelHistory();
 							selected[key] = name;
 							changed.Fire();
 						}),
@@ -371,6 +428,7 @@ module.exports = plugin.defineWindow((ctx) => {
 					})),
 					onChange: view.Handler((event) => {
 						if (periods.includes(event.value)) {
+							if (period !== event.value) cancelHistory();
 							period = event.value;
 							changed.Fire();
 						}
@@ -386,34 +444,25 @@ module.exports = plugin.defineWindow((ctx) => {
 					: null;
 			const limits = limitsResource?.json?.data ?? limitsResource?.json;
 			const subs = owner && directory ? quotas(owner, directory, now) : null;
-			const priceResource = resource(
-				`/api/model?location%5Bdirectory%5D=${server.EncodeUri(directory)}`,
-			);
-			const prices = new Map();
-			const missingPrices = new Set();
-			if (priceResource?.status === "ready")
-				for (const model of priceResource.json?.data ?? []) {
-					const tier = model.cost?.[0];
-					if (tier) prices.set(`${model.providerID}/${model.modelID}`, tier);
-				}
-			// Provider price first; a zero or missing one falls back to the list price.
 			function priceFor(model) {
-				const own = prices.get(model);
-				if (own && (own.input > 0 || own.output > 0)) return own;
-				const list = listPrices.get(model);
-				if (list === undefined && priceResource?.status === "ready")
+				const price = listPrices.get(model);
+				if (
+					price === undefined &&
+					model.length <= 257 &&
+					missingPrices.size < 64 &&
+					listPrices.size < 4096
+				)
 					missingPrices.add(model);
-				return list ?? own;
+				return price;
 			}
+			const missingPrices = new Set();
 			const offset = system.UtcOffset(snapshot);
-			const dayMs = 86400000;
 			const zoneMinutes = Math.abs(offset) / 60;
 			const zone =
 				offset === 0
 					? "UTC"
 					: `${offset < 0 ? "-" : "+"}${String(Math.floor(zoneMinutes / 60)).padStart(2, "0")}:${String(zoneMinutes % 60).padStart(2, "0")}`;
-			const todayStart =
-				Math.floor((snapshot + offset * 1000) / dayMs) * dayMs - offset * 1000;
+			const todayStart = midnightAt(0);
 			// Reported costs add up at once. Unreported ones keep tokens per model
 			// and are priced at render, so a price that loads later still applies.
 			function addStats(map, id, row) {
@@ -436,7 +485,7 @@ module.exports = plugin.defineWindow((ctx) => {
 				if (cost > 0) {
 					entry.cost += cost;
 					entry.priced = true;
-				} else {
+				} else if (cost === 0) {
 					const sum = entry.unpriced.get(model) ?? {
 						input: 0,
 						output: 0,
@@ -489,155 +538,30 @@ module.exports = plugin.defineWindow((ctx) => {
 			const trend = Array.from({ length: 14 }, (_, index) =>
 				index === 13
 					? providerStats(todayStart, snapshot)
-					: providerStats(
-							todayStart - (13 - index) * dayMs,
-							todayStart - (12 - index) * dayMs,
-						),
+					: providerStats(midnightAt(13 - index), midnightAt(12 - index)),
 			);
 
-			const month = providerStats(todayStart - 29 * dayMs, snapshot);
+			const month = providerStats(midnightAt(29), snapshot);
 			function credentialStats() {
-				const key = JSON.stringify([owner, snapshot, revision]);
-				if (usageScan?.key === key) return usageScan.totals ?? usageScan.status;
-				const end = snapshot;
-				const start = todayStart - 29 * dayMs;
-				const saved = usageCache.Get();
-				// Sessions unchanged since the last scan reuse their saved buckets;
-				// only new or updated ones load messages again.
-				const known =
-					saved?.v === CACHE_VERSION ? (saved.owners?.[owner] ?? {}) : {};
-				function tally(ids, source) {
-					const days = Array.from({ length: 14 }, () => new Map());
-					const month = new Map();
-					for (const id of ids) {
-						const cached = source[id];
-						if (!cached) continue;
-						for (const [
-							q,
-							account,
-							model,
-							cost,
-							input,
-							output,
-							read,
-							write,
-						] of cached[1]) {
-							const at = q * BUCKET_MS;
-							if (at < start || at >= end) continue;
-							const tokens = {
-								input,
-								output,
-								reasoning: 0,
-								cache: { read, write },
-							};
-							addUsage(month, account, tokens, cost, model);
-							const day = 13 + Math.floor((at - todayStart) / dayMs);
-							if (day >= 0) addUsage(days[day], account, tokens, cost, model);
-						}
-					}
-					return { days, month };
+				const days = Array.from({ length: 14 }, (_, i) => midnightAt(13 - i));
+				const entry = history(owner, directory, session, midnightAt(29), days);
+				if (entry.status === UNAVAILABLE || entry.status === PARTIAL)
+					failed = true;
+				const month = new Map();
+				const daily = days.map(() => new Map());
+				for (const row of entry.rows) {
+					const id = JSON.stringify([row.providerID, row.credentialID]);
+					const model = `${row.providerID}/${row.model}`;
+					const t = {
+						input: row.input ?? 0,
+						output: row.output ?? 0,
+						reasoning: 0,
+						cache: { read: row.read ?? 0, write: row.write ?? 0 },
+					};
+					addUsage(month, id, t, row.cost, model);
+					if (daily[row.day]) addUsage(daily[row.day], id, t, row.cost, model);
 				}
-				const entry = {
-					key,
-					status: "Loading session usage…",
-					totals: Object.keys(known).length
-						? tally(Object.keys(known), known)
-						: undefined,
-					processed: 0,
-					total: 0,
-				};
-				usageScan = entry;
-				const pages = pageReader(server, owner, () => usageScan === entry);
-				async function scan() {
-					const ids = [];
-					const fresh = {};
-					const stale = [];
-					await pages("/api/session?limit=50", ({ id, time, tokens, cost }) => {
-						if (
-							time.updated < start ||
-							time.created >= end ||
-							!(tokenCount(tokens ?? EMPTY_TOKENS) > 0 || cost > 0)
-						)
-							return;
-						ids.push(id);
-						const cached = known[id];
-						if (cached?.[0] === time.updated) fresh[id] = cached;
-						else stale.push({ id, updated: time.updated });
-					});
-					entry.total = stale.length;
-					entry.totals = tally(ids, known);
-					if (usageScan === entry) changed.Fire();
-					let lastDraw = system.Now();
-					let lastSave = 0;
-					for (const item of stale) {
-						const buckets = new Map();
-						for (const type of ["assistant", "compaction"]) {
-							await pages(messagePath(server, item.id, type), (msg) => {
-								const at = msg.time.completed ?? msg.time.created;
-								if (
-									!msg.credentialID ||
-									!msg.model ||
-									!msg.tokens ||
-									at < start ||
-									(type === "compaction" && msg.status !== "completed")
-								)
-									return;
-								const t = msg.tokens;
-								const q = Math.floor(at / BUCKET_MS);
-								const account = JSON.stringify([
-									msg.model.providerID,
-									msg.credentialID,
-								]);
-								const model = `${msg.model.providerID}/${msg.model.id}`;
-								const priced = msg.cost > 0;
-								const id = JSON.stringify([q, account, model, priced]);
-								const row = buckets.get(id) ?? [
-									q,
-									account,
-									model,
-									0,
-									0,
-									0,
-									0,
-									0,
-								];
-								if (priced) row[3] += msg.cost;
-								row[4] += t.input;
-								row[5] += t.output + t.reasoning;
-								row[6] += t.cache.read;
-								row[7] += t.cache.write;
-								buckets.set(id, row);
-							});
-						}
-						fresh[item.id] = [item.updated, [...buckets.values()]];
-						entry.processed++;
-						if (entry.processed - lastSave >= 50) {
-							lastSave = entry.processed;
-							saveUsage(owner, { ...known, ...fresh });
-						}
-						if (system.Now() - lastDraw >= 500) {
-							entry.totals = tally(ids, { ...known, ...fresh });
-							lastDraw = system.Now();
-							if (usageScan === entry) changed.Fire();
-						}
-					}
-					// Sessions gone from the list or out of the window drop out here.
-					saveUsage(owner, fresh);
-					return tally(ids, fresh);
-				}
-				scan()
-					.then((result) => {
-						entry.totals = result;
-						entry.status = "";
-					})
-					.catch(() => {
-						entry.totals = undefined;
-						entry.status = "Could not load session usage. Try Refresh.";
-					})
-					.finally(() => {
-						if (usageScan === entry) changed.Fire();
-					});
-				return entry.totals ?? entry.status;
+				return { days: daily, month, status: entry.status };
 			}
 			const scope = `?location%5Bdirectory%5D=${server.EncodeUri(directory)}`;
 			const integrations = resource(`/api/integration${scope}`);
@@ -658,11 +582,15 @@ module.exports = plugin.defineWindow((ctx) => {
 						(matches?.length === 1 ? matches[0].id : undefined),
 				};
 			});
-			const attributed = accounts.some((a) => a.connectionId)
-				? credentialStats()
-				: null;
+			const attributed =
+				owner && directory && session && accounts.some((a) => a.connectionId)
+					? credentialStats()
+					: null;
 			function value(map, ids) {
-				if (!map) return "—";
+				const incomplete =
+					attributed?.status &&
+					(map === attributed.month || attributed.days.includes(map));
+				if (!map || (incomplete && !ids.some((id) => map.has(id)))) return "—";
 				let tokens = 0;
 				let cost = 0;
 				let priced = false;
@@ -675,7 +603,11 @@ module.exports = plugin.defineWindow((ctx) => {
 						priced ||= total.priced;
 					}
 				}
-				return `${priced ? money(cost) : "—"} · ${compactTokens(tokens)} ${tr("tokens")}`;
+				const count =
+					incomplete && !tokens
+						? "—"
+						: `${compactTokens(tokens)} ${tr("tokens")}`;
+				return `${priced ? money(cost) : "—"} · ${count}`;
 			}
 			function usageRows(ids, days = trend, monthly = month) {
 				return [
@@ -683,11 +615,16 @@ module.exports = plugin.defineWindow((ctx) => {
 					usageRow(tr("Yesterday"), value(days[12], ids)),
 					usageRow(
 						tr("Usage Trend"),
-						sparkline(
-							days.map((map) =>
-								ids.reduce((sum, id) => sum + (map?.get(id)?.tokens ?? 0), 0),
-							),
-						),
+						attributed?.status && days === attributed.days
+							? "—"
+							: sparkline(
+									days.map((map) =>
+										ids.reduce(
+											(sum, id) => sum + (map?.get(id)?.tokens ?? 0),
+											0,
+										),
+									),
+								),
 					),
 					usageRow(tr("Last 30 Days"), value(monthly, ids)),
 				];
@@ -796,25 +733,20 @@ module.exports = plugin.defineWindow((ctx) => {
 			}
 			function accountRows(account) {
 				const rows =
-					account.connectionId && attributed && typeof attributed !== "string"
+					account.connectionId &&
+					attributed &&
+					attributed.status !== UNAVAILABLE &&
+					attributed.status !== "Loading session usage…"
 						? usageRows(
 								[JSON.stringify([account.providerID, account.connectionId])],
 								attributed.days,
 								attributed.month,
 							)
 						: [];
-				if (account.connectionId && typeof attributed === "string")
-					rows.push(ui.text(tr(attributed), { size: 12, color: "text-weak" }));
-				else if (account.connectionId && usageScan?.status && usageScan.total)
-					rows.push(
-						ui.text(
-							tr("Partial usage: {{done}}/{{total}} sessions", {
-								done: usageScan.processed,
-								total: usageScan.total,
-							}),
-							{ size: 12, color: "text-weak" },
-						),
-					);
+				const status =
+					account.connectionId && attributed ? attributed.status : UNAVAILABLE;
+				if (status)
+					rows.push(ui.text(tr(status), { size: 12, color: "text-weak" }));
 				if (account.providerID !== "openai") return rows;
 				const bound = boundCredits(account);
 				if (bound.mismatch) {
@@ -1013,65 +945,67 @@ module.exports = plugin.defineWindow((ctx) => {
 			)
 				line(tr("No Go or Console quota data available."));
 		} else if (tab === "Sessions") {
-			const scanKey = JSON.stringify([
-				owner,
-				project,
-				from,
-				snapshot,
-				revision,
-			]);
-			if (owner && project && projectScan?.key !== scanKey) {
-				const entry = {
-					key: scanKey,
-					rows: [],
-					offset: 0,
-					status: "Loading session usage…",
-					done: 0,
-					total: 0,
-				};
-				projectScan = entry;
-				const active = () => projectScan === entry;
-				let lastDraw = system.Now();
-				sessionRows(
-					server,
-					pageReader(server, owner, active),
-					project,
-					from,
-					snapshot,
-					(totals, done, total) => {
-						if (!active() || system.Now() - lastDraw < 500) return;
-						lastDraw = system.Now();
-						entry.rows = sortedRows(totals);
-						entry.done = done;
-						entry.total = total;
-						changed.Fire();
-					},
-				)
-					.then((rows) => {
-						if (!active()) return;
-						entry.rows = rows;
-						entry.status = "";
-						changed.Fire();
-					})
-					.catch(() => {
-						if (!active()) return;
-						entry.status = "Could not load session usage. Try Refresh.";
-						changed.Fire();
-					});
-			}
-			const scan = owner && project ? projectScan : null;
-			if (!scan) line(tr("Project session usage unavailable."));
+			const projectScan =
+				owner && directory && project && session
+					? history(owner, directory, session, from)
+					: null;
+			if (!projectScan) line(tr("Project session usage unavailable."));
 			else {
-				if (scan.status.startsWith("Could not")) failure(scan.status);
-				else if (scan.status)
-					loading(
-						scan.total
-							? tr("Partial usage: {{done}}/{{total}} sessions", {
-									done: scan.done,
-									total: scan.total,
-								})
-							: tr(scan.status),
+				const scan = projectScan;
+				if (scan.status === UNAVAILABLE || scan.status === PARTIAL)
+					failure(scan.status);
+				else if (scan.status) loading(tr(scan.status));
+				if (scan.legacy) {
+					// Session.usage is the last step, not a session total. Desktop's
+					// cost includes descendants and is independent of the period.
+					if (Number.isFinite(session.cost) && session.cost > 0)
+						nodes.push(
+							usageRow(
+								`${tr("This session")} · ${tr("All time")}`,
+								money(session.cost),
+							),
+						);
+					const stats = resource(
+						`/api/experimental/session/stats?from=${from}&to=${snapshot}&project=${server.EncodeUri(project)}&timezone=UTC&tools=none`,
 					);
+					const data = stats?.json?.data;
+					if (stats?.status === "loading") loading(tr("Loading usage…"));
+					if (
+						stats?.status === "ready" &&
+						data?.range?.from === from &&
+						data.range.to === snapshot
+					) {
+						const t = data.tokens;
+						const usable = [
+							t?.input,
+							t?.output,
+							t?.reasoning,
+							t?.cache?.read,
+							t?.cache?.write,
+						].every((n) => Number.isSafeInteger(n) && n >= 0);
+						nodes.push(
+							usageCard(
+								tr("Project statistics for this period"),
+								"usage-chart",
+								null,
+								[],
+								[
+									usageRow(
+										tr("Tokens"),
+										usable ? compactTokens(tokenCount(t)) : "—",
+									),
+									usageRow(
+										tr("Cached"),
+										usable ? compactTokens(t.cache.read) : "—",
+									),
+									usageRow(tr("Cost"), money(data.cost)),
+								],
+							),
+						);
+					}
+				}
+				const showTokens = (value) =>
+					Number.isFinite(value) ? compactTokens(value) : "—";
 				const result = scan.rows;
 				const currentRow = session
 					? result.find((row) => row.id === session.id)
@@ -1080,20 +1014,22 @@ module.exports = plugin.defineWindow((ctx) => {
 					nodes.push(
 						ui.row({ w: "full", align: "start" }, [
 							usageCard(
-								info?.title ?? currentRow.title,
+								currentRow.title,
 								"usage-chart",
 								null,
 								[],
 								[
-									usageRow(tr("Tokens"), compactTokens(currentRow.tokens)),
-									usageRow(tr("Cached"), compactTokens(currentRow.cached)),
+									usageRow(tr("Tokens"), showTokens(currentRow.tokens)),
+									usageRow(tr("Cached"), showTokens(currentRow.cached)),
 									usageRow(tr("Cost"), money(currentRow.cost)),
 									usageRow(tr("Updated"), localTimestamp(currentRow.updated)),
 								],
 							),
 						]),
 					);
-				const rows = result.filter((row) => row.id !== currentRow?.id);
+				const rows = currentRow
+					? result.filter((row) => row !== currentRow)
+					: result;
 				if (scan.offset >= rows.length) scan.offset = 0;
 				if (!scan.status && !rows.length && !currentRow)
 					line(tr("No session usage in this period."));
@@ -1132,8 +1068,8 @@ module.exports = plugin.defineWindow((ctx) => {
 									null,
 									[],
 									[
-										usageRow(tr("Tokens"), compactTokens(row.tokens)),
-										usageRow(tr("Cached"), compactTokens(row.cached)),
+										usageRow(tr("Tokens"), showTokens(row.tokens)),
+										usageRow(tr("Cached"), showTokens(row.cached)),
 										usageRow(tr("Cost"), money(row.cost)),
 										usageRow(tr("Updated"), localTimestamp(row.updated)),
 									],
@@ -1269,8 +1205,7 @@ module.exports = plugin.defineWindow((ctx) => {
 		);
 	}
 	function refresh() {
-		projectScan = undefined;
-		usageScan = undefined;
+		cancelHistory();
 		subscriptions = undefined;
 		revision++;
 		listPrices = new Map();

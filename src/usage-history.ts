@@ -1,0 +1,380 @@
+import { fstatSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import type { Plugin } from "@opencode/plugin";
+import type { HistoryInput, HistoryPage } from "./usage-history-rpc.js";
+
+const MAX_RECORD = 2 * 1024 * 1024;
+const MAX_BYTES = 4 * 1024 * 1024;
+const MAX_SESSIONS = 64;
+const MAX_MESSAGES = 256;
+const MAX_ROWS = 64;
+const MAX_ID = 128;
+const MAX_REPLY = 64 * 1024;
+
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+type SessionRow = Mutable<HistoryPage["sessions"][number]>;
+type AccountRow = Mutable<HistoryPage["accounts"][number]>;
+type Anchor = { id: string; projectID: string; time: { created: number } };
+
+function identifier(value: unknown): value is string {
+	return (
+		typeof value === "string" && value.length > 0 && value.length <= MAX_ID
+	);
+}
+
+function valid(input: HistoryInput) {
+	const { sessionID, from, to, days, cursor } = input;
+	return (
+		identifier(sessionID) &&
+		Number.isSafeInteger(from) &&
+		from >= 0 &&
+		Number.isSafeInteger(to) &&
+		to > from &&
+		to - from <= 32 * 86400000 &&
+		(!cursor ||
+			(Number.isSafeInteger(cursor.row) &&
+				cursor.row >= 0 &&
+				Number.isSafeInteger(cursor.seq) &&
+				cursor.seq >= -1)) &&
+		(!days ||
+			(days.length === 14 &&
+				days.every(
+					(day, i) =>
+						Number.isSafeInteger(day) &&
+						day >= from &&
+						day <= to &&
+						(!i || day > days[i - 1]),
+				)))
+	);
+}
+
+// Same data root and shared channels as the CLI. Never guess a second file,
+// accept a filename from RPC, or fall back to a different profile.
+function databaseFile({ channel, version }: Plugin.Context["app"]) {
+	if (
+		!["dev", "latest", "beta", "next", "prod"].includes(channel) ||
+		!/^2\.|^0\.0\.0-dev-/.test(version) ||
+		process.env.OPENCODE_DB !== undefined
+	)
+		throw Error();
+	const root = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share");
+	const file = join(root, "opencode", "opencode.db");
+	if (realpathSync(file) !== file) throw Error();
+	// A matching file name alone cannot establish the active storage (for
+	// example an embedded server can use an injected, in-memory database).
+	const stat = statSync(file);
+	const descriptors =
+		process.platform === "linux" ? "/proc/self/fd" : "/dev/fd";
+	const open = readdirSync(descriptors).some((fd) => {
+		try {
+			const current = fstatSync(Number(fd));
+			return current.dev === stat.dev && current.ino === stat.ino;
+		} catch {
+			return false;
+		}
+	});
+	if (!open) throw Error();
+	return file;
+}
+
+export async function historyPage(
+	ctx: Plugin.Context,
+	input: HistoryInput,
+	signal: AbortSignal,
+): Promise<HistoryPage> {
+	try {
+		signal.throwIfAborted();
+		if (!valid(input)) throw Error();
+		const anchor = await ctx.session.get(
+			{ sessionID: input.sessionID },
+			{ signal },
+		);
+		if (
+			anchor.id !== input.sessionID ||
+			anchor.projectID !== ctx.location.project.id
+		)
+			throw Error();
+		const { DatabaseSync } = await import("node:sqlite");
+		signal.throwIfAborted();
+		const db = new DatabaseSync(databaseFile(ctx.app), {
+			readOnly: true,
+			allowExtension: false,
+			timeout: 50,
+		});
+		try {
+			db.exec(
+				"PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA cache_size=-1024; BEGIN",
+			);
+			return readPage(db, anchor, input, signal);
+		} finally {
+			db.close();
+		}
+	} catch {
+		signal.throwIfAborted();
+		return { status: "unavailable", sessions: [], accounts: [] };
+	}
+}
+
+// The outer query reads sizes only. SQLite does not materialize the JSON for
+// octet_length(column); in particular an oversized legacy inline tool is skipped.
+const fields = `json_extract(data, '$.time.completed', '$.status',
+	'$.model.providerID', '$.credentialID', '$.model.id', '$.cost',
+	'$.tokens.input', '$.tokens.output', '$.tokens.reasoning',
+	'$.tokens.cache.read', '$.tokens.cache.write')`;
+
+export function readPage(
+	db: DatabaseSync,
+	anchor: Anchor,
+	input: HistoryInput,
+	signal: AbortSignal,
+): HistoryPage {
+	signal.throwIfAborted();
+	const { from, to, days } = input;
+	const project = anchor.projectID;
+	if (
+		!db
+			.prepare(
+				`SELECT 1 FROM session_v2 WHERE id=? AND project_id=? AND time_created=?`,
+			)
+			.get(anchor.id, project, anchor.time.created)
+	)
+		throw Error();
+	const columns = `rowid AS n, substr(id,1,129) AS id, substr(parent_id,1,129) AS parent_id,
+		CASE WHEN octet_length(title)<=65536 THEN substr(title,1,160) END AS title`;
+	const parent = db.prepare(
+		`SELECT ${columns} FROM session_v2 WHERE id=? AND project_id=?`,
+	);
+	// Compactions can record spend without touching session.time_updated.
+	// session_message_session_time_created_id_idx covers this lookup.
+	const sessions = db.prepare(`SELECT ${columns}, time_created AS created,
+		max(time_updated, coalesce((SELECT max(time_created) FROM session_message
+			WHERE session_id=session_v2.id), time_updated)) AS updated,
+		fork_session_id IS NOT NULL AS fork, cost, tokens_cache_read AS cached,
+		tokens_input AS inp, tokens_output AS out, tokens_reasoning AS reason, tokens_cache_write AS written
+		FROM session_v2 WHERE rowid <= ? ${days ? "" : "AND project_id=?"}
+		ORDER BY rowid DESC LIMIT ${MAX_SESSIONS}`);
+	const messages =
+		db.prepare(`SELECT seq, substr(type,1,16) AS type, time_created AS created, octet_length(data) AS bytes
+		FROM session_message WHERE session_id=? AND seq>? ORDER BY seq LIMIT ?`);
+	const usage =
+		db.prepare(`SELECT CASE WHEN octet_length(data)<=${MAX_RECORD} THEN CASE WHEN json_valid(data)
+		THEN CASE WHEN octet_length(${fields})<=2048 THEN ${fields} END END END AS metrics
+		FROM session_message WHERE session_id=? AND seq=?`);
+	const totals = new Map<string, SessionRow>();
+	const groups = new Map<string, AccountRow>();
+	let partial = false;
+	// Missing fields are not zero. Keep known components and mark the page
+	// partial, including when the entire record has to be skipped.
+	function amount(value: unknown, price = false): number | undefined {
+		if (
+			typeof value === "number" &&
+			value >= 0 &&
+			(price ? Number.isFinite(value) : Number.isSafeInteger(value))
+		)
+			return value;
+		partial = true;
+		return undefined;
+	}
+	function sum(...values: (number | undefined)[]) {
+		let total: number | undefined;
+		for (const value of values)
+			if (value !== undefined) total = (total ?? 0) + value;
+		return total;
+	}
+	let bytes = 0;
+	let count = 0;
+	let replyBytes = 0;
+	let row = input.cursor?.row ?? Number.MAX_SAFE_INTEGER;
+	let seq = input.cursor?.seq ?? -1;
+	function result(more: boolean): HistoryPage {
+		return {
+			status: partial ? "partial" : "ok",
+			sessions: [...totals.values()],
+			accounts: [...groups.values()],
+			...(more ? { cursor: { row, seq } } : {}),
+		};
+	}
+	// Reserve room for the envelope and for numeric sums growing within a row.
+	function fits(value: SessionRow | AccountRow) {
+		replyBytes += Buffer.byteLength(JSON.stringify(value)) + 256;
+		return totals.size + groups.size < MAX_ROWS && replyBytes < MAX_REPLY - 512;
+	}
+	const page = sessions.all(row, ...(days ? [] : [project]));
+	for (const session of page) {
+		signal.throwIfAborted();
+		if (session.n !== row) seq = -1;
+		row = Number(session.n);
+		const created = Number(session.created);
+		const updated = Number(session.updated);
+		if (created >= to || updated < from) continue;
+		if (!identifier(session.id)) {
+			partial = true;
+			continue;
+		}
+		const whole = !days && created >= from && updated < to;
+		let target: SessionRow | undefined;
+		if (!days) {
+			let root = session;
+			for (let depth = 0; root.parent_id; depth++) {
+				const next =
+					depth < 32 &&
+					identifier(root.parent_id) &&
+					parent.get(root.parent_id, project);
+				if (!next) {
+					partial = true;
+					break;
+				}
+				root = next;
+			}
+			if (!identifier(root.id)) {
+				partial = true;
+				continue;
+			}
+			target = totals.get(root.id) ?? {
+				id: root.id,
+				title: String(root.title || root.id),
+				updated: 0,
+			};
+			if (!totals.has(root.id) && !fits(target)) return result(true);
+		}
+		function add(
+			parts: (number | undefined)[],
+			cached: number | undefined,
+			cost: number | undefined,
+		) {
+			const tokens = sum(...parts);
+			if (!target || !(tokens || cost)) return;
+			target.updated = Math.max(target.updated, updated);
+			target.tokens = sum(target.tokens, tokens);
+			target.cached = sum(target.cached, cached);
+			target.cost = sum(target.cost, cost);
+			totals.set(target.id, target);
+		}
+		// Lifetime totals already include UsageRecorded. Boundary compactions
+		// carry the same spend at their original time; never add both.
+		if (whole) {
+			const cached = amount(session.cached);
+			add(
+				[
+					amount(session.inp),
+					amount(session.out),
+					amount(session.reason),
+					cached,
+					amount(session.written),
+				],
+				cached,
+				amount(session.cost, true),
+			);
+			continue;
+		}
+		if (count >= MAX_MESSAGES) return result(true);
+		const remaining = MAX_MESSAGES - count;
+		const batch = messages.all(session.id, seq, remaining);
+		for (const m of batch) {
+			signal.throwIfAborted();
+			const prior = seq;
+			seq = Number(m.seq);
+			count++;
+			if (
+				(m.type !== "assistant" && m.type !== "compaction") ||
+				(session.fork && Number(m.created) < created) ||
+				Number(m.created) >= to
+			)
+				continue;
+			const size = Number(m.bytes);
+			if (size > MAX_RECORD) {
+				partial = true;
+				continue;
+			}
+			if (bytes + size > MAX_BYTES) {
+				seq = prior;
+				return result(true);
+			}
+			bytes += size;
+			const raw = usage.get(session.id, seq)?.metrics;
+			if (typeof raw !== "string") {
+				partial = true;
+				continue;
+			}
+			const [
+				completed,
+				status,
+				providerID,
+				credentialID,
+				model,
+				price,
+				inp,
+				out,
+				reason,
+				read,
+				write,
+			] = JSON.parse(raw);
+			const compact = m.type === "compaction";
+			if (compact && !["completed", "failed", "running"].includes(status)) {
+				partial = true;
+				continue;
+			}
+			if (compact && (status === "running" || (days && status !== "completed")))
+				continue;
+			const at = compact ? m.created : (completed ?? m.created);
+			if (!Number.isSafeInteger(at) || at < 0) {
+				partial = true;
+				continue;
+			}
+			if (at < from || at >= to) continue;
+			const cost = amount(price, true);
+			const inputTokens = amount(inp);
+			const output = sum(amount(out), amount(reason));
+			const cached = amount(read);
+			const written = amount(write);
+			const parts = [inputTokens, output, cached, written];
+			if (!days) {
+				add(parts, cached, cost);
+				continue;
+			}
+			if (!sum(...parts) && !cost) continue;
+			if (
+				!identifier(providerID) ||
+				!identifier(credentialID) ||
+				!identifier(model)
+			) {
+				partial = true;
+				continue;
+			}
+			let day = 13;
+			while (day >= 0 && at < days[day]) day--;
+			const key = JSON.stringify([
+				providerID,
+				credentialID,
+				model,
+				day,
+				cost === undefined ? null : cost > 0,
+			]);
+			let group = groups.get(key);
+			if (!group) {
+				group = {
+					providerID,
+					credentialID,
+					model,
+					day,
+				};
+				if (!fits(group)) {
+					seq = prior;
+					return result(true);
+				}
+				groups.set(key, group);
+			}
+			group.cost = sum(group.cost, cost);
+			group.input = sum(group.input, inputTokens);
+			group.output = sum(group.output, output);
+			group.read = sum(group.read, cached);
+			group.write = sum(group.write, written);
+		}
+		if (batch.length === remaining) return result(true);
+	}
+	row--;
+	seq = -1;
+	return result(page.length === MAX_SESSIONS && row > 0);
+}

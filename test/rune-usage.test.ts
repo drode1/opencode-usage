@@ -2,25 +2,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { expect, it } from "vitest";
-
-interface MemoryStore {
-	Value(
-		name: string,
-		fallback: unknown,
-	): { Get(): unknown; Set(value: unknown): void };
-}
-
-function memoryStore(): MemoryStore {
-	const values = new Map<string, unknown>();
-	return {
-		Value: (name, fallback) => ({
-			Get: () => (values.has(name) ? values.get(name) : fallback),
-			Set: (value) => {
-				values.set(name, structuredClone(value));
-			},
-		}),
-	};
-}
+import type { HistoryInput } from "../src/usage-history-rpc.js";
 
 function activity() {
 	const module = { exports: {} };
@@ -212,10 +194,6 @@ it("зарегистрированная панель читает истори�
 		serverId: "fixture-server",
 	};
 	const cells: string[] = [];
-	const steps = [
-		{ input: 10, cost: 0.125 },
-		{ input: 90, cost: 0.375 },
-	];
 	let available = true;
 	let quotaState = "ready";
 	const bounds: number[] = [];
@@ -299,9 +277,35 @@ it("зарегистрированная панель читает истори�
 			List: () => [session],
 		},
 		System: { Now: () => Date.UTC(2024, 2, 1, 12), UtcOffset: () => 0 },
-		Store: memoryStore(),
 		Server: {
 			RpcAsync: async (_id: string, method: string, input: object) => {
+				const request = input as HistoryInput;
+				if (method === "page") {
+					const sessions = request.days
+						? []
+						: [
+								{
+									id: "middle",
+									title: "Middle session",
+									updated: Date.UTC(2024, 1, 29, 14),
+									tokens: 6,
+									cached: 3,
+									cost: 0.1,
+								},
+								{
+									id: "other",
+									title: "Other session",
+									updated: Date.UTC(2024, 1, 29, 12),
+									tokens: 6,
+									cached: 3,
+									cost: 0.25,
+								},
+							].filter((row) => row.updated >= request.from);
+					return {
+						ok: true,
+						json: { output: { status: "ok", sessions, accounts: [] } },
+					};
+				}
 				if (method === "applyReset") {
 					calls.push(input);
 					return { ok: true, json: { output: "applied" } };
@@ -345,52 +349,9 @@ it("зарегистрированная панель читает истори�
 				};
 			},
 			EncodeUri: encodeURIComponent,
-			async RequestAsync(_method: string, path: string) {
-				const page = this.Resource(path, 0, false, {
-					server: session.serverId,
-				});
-				return { ok: page.status === "ready", json: page.json };
-			},
 			Resource(path: string, _rev: number, _items: boolean, options: object) {
 				const url = new URL(path, "https://fixture.invalid");
-				if (url.pathname === "/api/session")
-					return {
-						status: "ready",
-						json: {
-							cursor: { next: null },
-							data: [
-								{
-									id: "other",
-									title: "Other session",
-									time: {
-										created: Date.UTC(2024, 1, 29),
-										updated: Date.UTC(2024, 1, 29, 12),
-									},
-									tokens,
-									cost: 0.25,
-								},
-								{
-									id: "middle",
-									title: "Middle session",
-									time: {
-										created: Date.UTC(2024, 1, 29),
-										updated: Date.UTC(2024, 1, 29, 14),
-									},
-									tokens,
-									cost: 0.1,
-								},
-								{
-									id: "idle",
-									parentID: "other",
-									time: {
-										created: Date.UTC(2024, 1, 29),
-										updated: Date.UTC(2024, 1, 29, 16),
-									},
-									cost: 0,
-								},
-							],
-						},
-					};
+				expect(url.pathname).not.toMatch(/^\/api\/(session|model)/);
 				if (url.pathname === "/api/provider")
 					return {
 						status: "ready",
@@ -405,41 +366,6 @@ it("зарегистрированная панель читает истори�
 							data: [
 								{ id: "i", connections: [{ status: { status: "connected" } }] },
 							],
-						},
-					};
-				if (url.pathname === "/api/session/fixture-session/message")
-					return {
-						status: "ready",
-						json: {
-							data: [
-								{
-									type: "assistant",
-									time: { created: Date.UTC(2024, 1, 29, 12) },
-									tokens: {
-										input: 100,
-										output: 5,
-										reasoning: 1,
-										cache: { read: 2, write: 3 },
-									},
-									cost: 0.5,
-								},
-							],
-						},
-					};
-				if (url.pathname === "/api/session/fixture-session")
-					return {
-						status: "ready",
-						json: {
-							data: {
-								title: "Fixture",
-								cost: steps.reduce((sum, s) => sum + s.cost, 0),
-								tokens: {
-									input: steps.reduce((sum, s) => sum + s.input, 0),
-									output: 5,
-									reasoning: 1,
-									cache: { read: 2, write: 3 },
-								},
-							},
 						},
 					};
 				if (
@@ -822,7 +748,7 @@ function bars(card: RuneNode): string[] {
 }
 
 function hasDate(card: RuneNode, at: number): boolean {
-	return textValues(card).some((value) => value.startsWith("D" + at + " "));
+	return textValues(card).some((value) => value.startsWith(`D${at} `));
 }
 
 function quotaRow(label: string, usedPercent: number, resetsAt: number) {
@@ -861,24 +787,25 @@ function createRuneProviders(options: {
 	language?: "en" | "ru";
 	now?: number;
 	prices?: Record<string, unknown>[];
-	store?: MemoryStore;
 	requests?: string[];
-	history?: (url: URL) => { data: unknown[]; cursor: { next: string | null } };
+	historyCalls?: HistoryInput[];
+	owners?: string[];
+	projectStats?: (url: URL) => unknown;
+	history?: (input: HistoryInput) => unknown;
 }) {
 	const session = {
 		id: "fixture-session",
 		projectId: "fixture-project",
 		serverId: "fixture-server",
+		cost: 0,
+		usage: { input: 99999 },
 	};
 	const now = options.now ?? Date.UTC(2026, 11, 10, 12);
 	const language = options.language ?? "en";
 	const catalogs: Record<string, Record<string, string>> = {};
 	for (const locale of ["ru", "en"])
 		catalogs[locale] = JSON.parse(
-			readFileSync(
-				"plugins/usage-insights/locales/" + locale + ".json",
-				"utf8",
-			),
+			readFileSync(`plugins/usage-insights/locales/${locale}.json`, "utf8"),
 		);
 	const ui = {
 		row(props: Record<string, unknown>, children: unknown[] = []) {
@@ -926,15 +853,43 @@ function createRuneProviders(options: {
 					return options.quotaRetry?.();
 				}
 				options.requests?.push(path);
-				if (options.history)
+				throw Error("Unexpected history request");
+			},
+			RpcAsync: async (
+				id: string,
+				method: string,
+				input: HistoryInput,
+				scope: unknown,
+			) => {
+				if (method === "page") {
+					expect(id).toBe("my-usage-history");
+					expect(scope).toEqual({
+						server: session.serverId,
+						directory: "/fixture",
+						timeout: 15,
+					});
+					expect(input.sessionID).toBe(session.id);
+					options.historyCalls?.push(input);
+					options.owners?.push((scope as { server: string }).server);
+					if (options.history) return options.history(input);
+					const accounts = ["conn-aaaaaa", "conn-bbbbbb"].map(
+						(credentialID, i) => ({
+							credentialID,
+							providerID: "openai",
+							day: 13,
+							model: "gpt",
+							input: 17 + i,
+							output: 0,
+							read: 0,
+							write: 0,
+							cost: 0,
+						}),
+					);
 					return {
 						ok: true,
-						json: options.history(new URL(path, "https://fixture.invalid")),
+						json: { output: { status: "ok", sessions: [], accounts } },
 					};
-				const page = this.Resource(path);
-				return { ok: page.status === "ready", json: page.json };
-			},
-			RpcAsync: async (_id: string, method: string) => {
+				}
 				if (method === "applyReset")
 					return { ok: true, json: { output: "applied" } };
 				if (method === "prices")
@@ -943,55 +898,20 @@ function createRuneProviders(options: {
 				return { ok: true, json: { output: options.quotas } };
 			},
 			EncodeUri: (value: string) => encodeURIComponent(value),
-			Resource(path: string) {
+			Resource(path: string, _rev: number, _eager: boolean, scope: unknown) {
 				const url = new URL(path, "https://fixture.invalid");
+				if (url.searchParams.has("project")) {
+					expect(scope).toEqual({ server: session.serverId });
+					expect(url.pathname).toBe("/api/experimental/session/stats");
+					expect(url.searchParams.get("project")).toBe(session.projectId);
+					return options.projectStats?.(url);
+				}
 				if (url.pathname === "/api/experimental/usage/limits")
 					return { status: "ready", json: { data: {} } };
-				if (url.pathname === "/api/session")
-					return {
-						status: "ready",
-						json: {
-							cursor: { next: null },
-							data: [
-								{
-									id: "s",
-									time: { created: now - 1000, updated: now },
-									tokens: {
-										input: 54,
-										output: 0,
-										reasoning: 0,
-										cache: { read: 0, write: 0 },
-									},
-									cost: 0,
-								},
-							],
-						},
-					};
-				if (url.pathname === "/api/session/s/message")
-					return {
-						status: "ready",
-						json: {
-							cursor: { next: null },
-							data:
-								url.searchParams.get("type") === "assistant"
-									? ["conn-aaaaaa", "conn-bbbbbb", undefined].map(
-											(credentialID, i) => ({
-												credentialID,
-												time: { created: now - 500 },
-												model: { providerID: "openai", id: "gpt" },
-												tokens: {
-													input: 17 + i,
-													output: 0,
-													reasoning: 0,
-													cache: { read: 0, write: 0 },
-												},
-											}),
-										)
-									: [],
-						},
-					};
-				if (url.pathname === "/api/model")
-					return { status: "ready", json: { data: [] } };
+				if (/^\/api\/(session|model)/.test(path)) {
+					options.requests?.push(path);
+					throw Error("raw history");
+				}
 				if (url.pathname === "/api/provider")
 					return { status: "ready", json: { data: [] } };
 				if (url.pathname === "/api/integration")
@@ -1028,8 +948,6 @@ function createRuneProviders(options: {
 							},
 						},
 					};
-				if (url.pathname === "/api/session/" + session.id)
-					return { status: "ready", json: { data: { title: "Fixture" } } };
 				return { status: "loading" };
 			},
 		},
@@ -1041,7 +959,6 @@ function createRuneProviders(options: {
 		},
 		Composer: { Directory: () => "/fixture" },
 		System: { Now: () => now, UtcOffset: () => 0 },
-		Store: options.store ?? memoryStore(),
 		Dialog: {
 			ConfirmAsync: async () => false,
 			AlertAsync: async () => {},
@@ -1053,13 +970,13 @@ function createRuneProviders(options: {
 			Has: (key: string) => Object.hasOwn(catalogs[language], key),
 			T: (key: string, args: Record<string, unknown> = {}) => {
 				const value = catalogs[language][key];
-				if (value === undefined) throw new Error("missing locale key: " + key);
+				if (value === undefined) throw new Error(`missing locale key: ${key}`);
 				return value.replace(/{{(\w+)}}/g, (_match, name) =>
 					String(args[name]),
 				);
 			},
 			Date: (at: number, format: string) =>
-				format === "monthDayYear" ? "D" + at : "T" + at,
+				format === "monthDayYear" ? `D${at}` : `T${at}`,
 		},
 	};
 	let render: ((view: unknown, props: unknown) => RuneNode) | undefined;
@@ -1084,18 +1001,15 @@ function createRuneProviders(options: {
 			return { defineWindow: (fn: (context: unknown) => void) => fn(ctx) };
 		if (id === "@opencode/ui") return ui;
 		const module = { exports: {} as Record<string, unknown> };
-		runInNewContext(
-			readFileSync("plugins/usage-insights/" + id + ".js", "utf8"),
-			{
-				module,
-				require: load,
-				Intl: undefined,
-				setTimeout: (fn: () => void, ms: number) => {
-					expect(ms).toBe(1000);
-					options.timers?.push(fn);
-				},
+		runInNewContext(readFileSync(`plugins/usage-insights/${id}.js`, "utf8"), {
+			module,
+			require: load,
+			Intl: undefined,
+			setTimeout: (fn: () => void, ms: number) => {
+				expect(ms).toBe(1000);
+				options.timers?.push(fn);
 			},
-		);
+		});
 		return module.exports;
 	}
 	load("init");
@@ -1113,7 +1027,7 @@ function createRuneProviders(options: {
 		await new Promise((resolve) => setImmediate(resolve));
 		return render(view, props);
 	}
-	return { draw, close: () => closePanel?.() };
+	return { draw, session, close: () => closePanel?.() };
 }
 
 it("сохраняет точные итоги 20 000 сессий и 75 МиБ сообщений при лимите кучи 64 МиБ", () => {
@@ -1128,65 +1042,41 @@ it("сохраняет точные итоги 20 000 сессий и 75 МиБ 
 it("читает историю без Resource, суммирует обе страницы и открывает последнюю сессию", async () => {
 	const now = Date.UTC(2026, 11, 10, 12);
 	const yesterday = now - 86400000;
-	const requests: string[] = [];
+	const requests: HistoryInput[] = [];
 	const { draw } = createRuneProviders({
 		now,
 		quotas: [],
-		requests,
-		history(url) {
-			const next = url.searchParams.get("cursor");
-			const page = (data: unknown[], more = false) => ({
-				data,
-				cursor: { next: more ? "next/+" : null },
-			});
-			if (url.pathname === "/api/session") {
-				if (next)
-					return page([
-						{
-							id: "child",
-							parentID: "fixture-session",
-							time: { created: now - 10, updated: now - 1 },
-							cost: 2,
-						},
-						{
-							id: "fixture-session",
-							time: { created: 0, updated: now },
-							title: "Root",
-						},
-						{
-							id: "last",
-							title: "Last",
-							time: { created: yesterday, updated: yesterday },
-							cost: 5,
-						},
-					]);
-				return page(
-					Array.from({ length: 50 }, (_, i) => ({
-						id: String(i),
-						title: `Session ${i}`,
-						time: { created: now - 10, updated: now - 2 },
-						cost: 1,
-					})),
-					true,
-				);
-			}
-			const type = url.searchParams.get("type");
-			if (type === "compaction")
-				return page([
-					{ type, status: "completed", time: { created: now - 2 }, cost: 4 },
-					{ type, status: "running", time: { created: now - 3 }, cost: 100 },
-				]);
-			return page(
-				[
-					{
-						type,
-						time: { created: next ? yesterday : now - 1 },
-						cost: next ? 8 : 1,
+		historyCalls: requests,
+		history({ cursor, from }) {
+			const row = (
+				id: string,
+				title: string,
+				cost: number,
+				updated = now - 1,
+			) => ({ id, title, cost, updated, tokens: 39, cached: 11 });
+			return {
+				ok: true,
+				json: {
+					output: {
+						status: "ok",
+						accounts: [],
+						sessions: cursor
+							? [
+									row("fixture-session", "Fixture", 2),
+									...(yesterday >= from
+										? [row("last", "Last", 5, yesterday)]
+										: []),
+								]
+							: [
+									row("fixture-session", "Fixture", yesterday >= from ? 13 : 5),
+									...Array.from({ length: 50 }, (_, i) =>
+										row(String(i), `Session ${i}`, 1, now - 2),
+									),
+								],
+						cursor: cursor ? undefined : { row: 3, seq: 10 },
 					},
-					{ type, time: { created: now }, cost: 100 },
-				],
-				!next,
-			);
+				},
+			};
 		},
 	});
 	function press(tree: RuneNode, label: string) {
@@ -1202,19 +1092,14 @@ it("читает историю без Resource, суммирует обе ст�
 		expect.arrayContaining(["Fixture", "$15.00", "1–50 / 51"]),
 	);
 	expect(textValues(tree)).not.toContain("Last");
-	expect(requests).toHaveLength(5);
-	expect(
-		requests
-			.filter((path) => path.includes("/message"))
-			.every((path) => path.includes("limit=10")),
-	).toBe(true);
-	expect(requests[3]).toContain("cursor=next%2F%2B");
+	expect(requests).toHaveLength(2);
+	expect(requests[1].cursor).toEqual({ row: 3, seq: 10 });
 	press(tree, "Next");
 	const last = await draw();
 	expect(textValues(last)).toEqual(
 		expect.arrayContaining(["Last", "Previous", "51–51 / 51"]),
 	);
-	expect(requests).toHaveLength(5);
+	expect(requests).toHaveLength(2);
 	walk(last, (n) => {
 		if (n.type === "select")
 			(n.props.onChange as (e: { value: string }) => void)({ value: "today" });
@@ -1352,27 +1237,353 @@ it("оценивает неоплаченную провайдером рабо�
 	expect(textValues(card)).toContain("$17.00 · 17 tokens");
 });
 
-it("после перезапуска берёт неизменённые сессии из кэша и не грузит их сообщения", async () => {
-	const quotas = [
-		openaiAccount("cached", "conn-aaaaaa", "acct-a", [
-			quotaRow("Codex", 10, Date.UTC(2026, 11, 11)),
-		]),
-	];
-	const store = memoryStore();
-	const first: string[] = [];
-	await createRuneProviders({ quotas, store, requests: first }).draw();
-	expect(first.filter((path) => path.includes("/message"))).toEqual([
-		"/api/session/s/message?limit=10&type=assistant&order=desc",
-		"/api/session/s/message?limit=10&type=compaction&order=desc",
-	]);
-	const second: string[] = [];
-	const { draw } = createRuneProviders({ quotas, store, requests: second });
+function pressButton(tree: RuneNode, text: string) {
+	let fn: unknown;
+	walk(tree, (n) => {
+		if (n.props.text === text) fn = n.props.onPress;
+	});
+	expect(fn).toBeTypeOf("function");
+	(fn as () => void)();
+}
+
+it.each(["ru", "en"] as const)(
+	"keeps quotas and refuses raw history on 0.14.7 and unsupported servers (%s)",
+	async (language) => {
+		const historyCalls: HistoryInput[] = [];
+		const requests: string[] = [];
+		const { draw, close } = createRuneProviders({
+			language,
+			historyCalls,
+			requests,
+			quotas: [
+				openaiAccount("fixture", "conn-aaaaaa", "a", [
+					quotaRow("Codex", 12, 0),
+				]),
+			],
+			history: (input) =>
+				input.days
+					? {
+							ok: false,
+							status: 400,
+							json: { type: "rpc.unavailable", message: "private" },
+						}
+					: {
+							ok: true,
+							json: {
+								output: { status: "unavailable", sessions: [], accounts: [] },
+							},
+						},
+		});
+		for (let i = 0; i < 3; i++) {
+			const providers = await draw();
+			const note =
+				language === "ru" ? "История недоступна" : "History unavailable";
+			const values = textValues(providers).join(" ");
+			expect(values).toContain("12%");
+			expect(values).toContain(note);
+			expect(values).not.toMatch(/private|0 tokens|0 токен/);
+			pressButton(providers, language === "ru" ? "Сессии" : "Sessions");
+			const tree = await draw();
+			expect(textValues(tree).join(" ")).toContain(note);
+			pressButton(tree, language === "ru" ? "Провайдеры" : "Providers");
+			close();
+		}
+		expect(historyCalls).toHaveLength(6);
+		expect(requests).toEqual([]);
+	},
+);
+
+it.each(["ru", "en"] as const)(
+	"keeps known sums on partial results and failed continuations (%s)",
+	async (language) => {
+		const { draw } = createRuneProviders({
+			language,
+			quotas: [openaiAccount("fixture", "conn-aaaaaa", "a", [])],
+			history: ({ days, cursor }) => {
+				if (cursor) throw Error("private");
+				if (days)
+					return {
+						ok: true,
+						json: {
+							output: {
+								status: "partial",
+								sessions: [],
+								accounts: [
+									{
+										providerID: "openai",
+										credentialID: "conn-aaaaaa",
+										day: 13,
+										model: "gpt",
+										input: 17,
+										output: 0,
+										read: 0,
+										write: 0,
+										cost: 2,
+									},
+									{
+										providerID: "cursor",
+										credentialID: "conn-aaaaaa",
+										day: 13,
+										model: "gpt",
+										input: 19,
+										output: 0,
+										read: 0,
+										write: 0,
+										cost: 100,
+									},
+								],
+							},
+						},
+					};
+				return {
+					ok: true,
+					json: {
+						output: {
+							status: "ok",
+							cursor: { row: 1, seq: 4 },
+							accounts: [],
+							sessions: [
+								{
+									id: "fixture-session",
+									title: "Current",
+									tokens: 25,
+									cached: 13,
+									cost: 1,
+									updated: 1,
+								},
+							],
+						},
+					},
+				};
+			},
+		});
+		const providers = await draw();
+		const note = language === "ru" ? "Неполные данные" : "Partial usage.";
+		const v = textValues(providers).join(" ");
+		expect(v).toContain(note);
+		expect(v).toContain("$2.00 · 17");
+		expect(v).not.toMatch(/\$102|0 tokens|0 токен/);
+		pressButton(providers, language === "ru" ? "Сессии" : "Sessions");
+		const s = textValues(await draw()).join(" ");
+		expect(s).toContain("Current");
+		expect(s).toContain(note);
+		expect(s).not.toContain("private");
+	},
+);
+
+it.each(["ru", "en"] as const)(
+	"0.14.7 shows only confirmed project and all-time totals (%s)",
+	async (language) => {
+		const requests: string[] = [];
+		let state = "loading";
+		const { draw, session } = createRuneProviders({
+			language,
+			requests,
+			quotas: [],
+			history: () => ({
+				ok: false,
+				status: 400,
+				json: { type: "rpc.unavailable", message: "private" },
+			}),
+			projectStats(url) {
+				expect(url.searchParams.get("tools")).toBe("none");
+				const from = Number(url.searchParams.get("from"));
+				const to = Number(url.searchParams.get("to"));
+				expect(to - from).toBe(6.5 * 86400000);
+				return {
+					status: state === "stale" ? "ready" : state,
+					json: {
+						data: {
+							range: { from: state === "stale" ? 0 : from, to },
+							cost: 3.25,
+							tokens: {
+								input: 13,
+								output: 7,
+								reasoning: 3,
+								cache: { read: 11, write: 5 },
+							},
+						},
+					},
+				};
+			},
+		});
+		session.cost = 1.25;
+		pressButton(await draw(), language === "ru" ? "Сессии" : "Sessions");
+		const title =
+			language === "ru"
+				? "Статистика проекта за выбранный период"
+				: "Project statistics for this period";
+		for (state of ["loading", "error", "stale", "ready"]) {
+			const cells = textValues(await draw());
+			expect(cells).toContain(
+				language === "ru"
+					? "Эта сессия · Всё время"
+					: "This session · All time",
+			);
+			expect(cells).toContain("$1.25");
+			expect(cells.join(" ")).not.toMatch(
+				/private|99999|\$0\.00|No session usage|нет расхода/,
+			);
+			if (state === "ready")
+				expect(cells).toEqual(
+					expect.arrayContaining([title, "$3.25", "39", "11"]),
+				);
+			else expect(cells).not.toContain(title);
+		}
+		expect(requests).toEqual([]);
+	},
+);
+
+it.each(["ru", "en"] as const)(
+	"keeps known parts of incomplete rows and never prices an unknown cost (%s)",
+	async (language) => {
+		const { draw } = createRuneProviders({
+			language,
+			quotas: [openaiAccount("fixture", "conn-aaaaaa", "a", [])],
+			prices: [
+				{
+					model: "openai/gpt",
+					input: 1e6,
+					output: 2e6,
+					cacheRead: 3e6,
+					cacheWrite: 4e6,
+				},
+			],
+			history: ({ cursor }) => {
+				const row = {
+					providerID: "openai",
+					credentialID: "conn-aaaaaa",
+					day: 13,
+					model: "gpt",
+				};
+				return {
+					ok: true,
+					json: {
+						output: {
+							status: "partial",
+							cursor: cursor ? undefined : { row: 4, seq: 2 },
+							accounts: cursor
+								? [
+										{ ...row, output: 3, write: 2, cost: 0 },
+										{ ...row, input: 100 },
+									]
+								: [
+										{ ...row, input: 5, read: 1, cost: 0 },
+										{ ...row, day: 12, cost: 3 },
+									],
+							sessions: [
+								{
+									id: "fixture-session",
+									title: "Known cost",
+									updated: 1,
+									cost: 1,
+								},
+								{ id: "other", title: "Known tokens", updated: 1, tokens: 14 },
+							],
+						},
+					},
+				};
+			},
+		});
+		await draw();
+		const providers = await draw();
+		const t = textValues(providers).join(" ");
+		expect(t).toContain("$22.00 · 111");
+		expect(t).toContain("$3.00 · —");
+		expect(t).toContain("$25.00 · 111");
+		expect(t).not.toMatch(/NaN|0 tokens|0 токен/);
+		pressButton(providers, language === "ru" ? "Сессии" : "Sessions");
+		const cells = textValues(await draw());
+		expect(cells).toEqual(
+			expect.arrayContaining([
+				"Known tokens",
+				"28",
+				"Known cost",
+				"$2.00",
+				"—",
+			]),
+		);
+		expect(cells).not.toContain("$0.00");
+		expect(cells).not.toContain("0");
+	},
+);
+
+it("serializes pending pages across rapid tabs, partial results, server, period and close", async () => {
+	const pending: Array<(page: unknown) => void> = [];
+	const calls: HistoryInput[] = [];
+	const owners: string[] = [];
+	const { draw, close, session } = createRuneProviders({
+		quotas: [openaiAccount("fixture", "conn-aaaaaa", "a", [])],
+		historyCalls: calls,
+		owners,
+		history: () => new Promise((resolve) => pending.push(resolve)),
+	});
+	const resolve = (title: string, seq = 1) => {
+		expect(pending).toHaveLength(1);
+		pending.shift()?.({
+			ok: true,
+			json: {
+				output: {
+					status: "partial",
+					cursor: { row: 5, seq },
+					accounts: [],
+					sessions: [
+						{
+							id: session.id,
+							title,
+							tokens: 99,
+							cached: 13,
+							cost: 1,
+							updated: 1,
+						},
+					],
+				},
+			},
+		});
+	};
+	let tree = await draw();
+	for (let i = 0; i < 41; i++) {
+		pressButton(tree, i % 2 ? "Providers" : "Sessions");
+		tree = await draw();
+	}
+	expect(calls).toHaveLength(1);
+	resolve("Old provider");
 	await draw();
-	const [card] = cards(await draw());
-	expect(second.some((path) => path.includes("/message"))).toBe(false);
-	expect(textValues(card).some((value) => value.includes("17 tokens"))).toBe(
-		true,
-	);
+	expect(calls).toHaveLength(2);
+	resolve("First page");
+	tree = await draw();
+	expect(textValues(tree)).toContain("First page");
+	expect(textValues(tree)).toContain("Partial usage. Still loading…");
+	expect(calls[2].cursor).toEqual({ row: 5, seq: 1 });
+	session.serverId = "second";
+	tree = await draw();
+	pressButton(tree, "Sessions");
+	expect(textValues(await draw())).not.toContain("First page");
+	expect(calls).toHaveLength(3);
+	resolve("Stale", 2);
+	tree = await draw();
+	expect(owners).toEqual([
+		"fixture-server",
+		"fixture-server",
+		"fixture-server",
+		"second",
+	]);
+	expect(textValues(tree)).not.toContain("Stale");
+	walk(tree, (n) => {
+		if (n.type === "select")
+			(n.props.onChange as (e: { value: string }) => void)({ value: "today" });
+	});
+	await draw();
+	expect(calls).toHaveLength(4);
+	resolve("Old period");
+	expect(textValues(await draw())).not.toContain("Old period");
+	expect(calls[4].from - calls[3].from).toBe(6 * 86400000);
+	expect(calls[4].cursor).toBeUndefined();
+	close();
+	resolve("Closed");
+	await new Promise((resolve) => setImmediate(resolve));
+	expect(calls).toHaveLength(5);
+	expect(pending).toHaveLength(0);
 });
 
 it("показывает итоги провайдера в карточках Codex и не смешивает окна двух аккаунтов", async () => {
@@ -1592,6 +1803,6 @@ it.each(["en", "ru"])(
 		const used = language === "en" ? "used" : "использовано";
 		expect(found).toHaveLength(2);
 		expect(textValues(found[0])).not.toContain(note);
-		expect(bars(found[0])[0]).toBe("Codex · 100% " + used);
+		expect(bars(found[0])[0]).toBe(`Codex · 100% ${used}`);
 	},
 );

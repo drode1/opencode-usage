@@ -1,3 +1,4 @@
+import type { OpenCodeClient } from "@opencode/client";
 import type { ModelPrice } from "./opencode-subscription-rpc.js";
 
 const CATALOG = "https://models.dev/api.json";
@@ -104,4 +105,47 @@ export async function modelPrices(
 		const price = pickPrice(catalog, model);
 		return price ? [{ model, ...price }] : [];
 	});
+}
+
+/** Keep the configured provider's price ahead of the catalog without sending
+ * the model registry (including arbitrary provider settings) to the window. */
+export async function usagePrices(
+	registry: Pick<OpenCodeClient["model"], "list">,
+	models: readonly string[],
+	signal: AbortSignal,
+): Promise<ModelPrice[]> {
+	if (models.length > 64 || models.some((model) => model.length > 257))
+		return [];
+	const missing = new Set(models);
+	const result: ModelPrice[] = [];
+	try {
+		const { data } = await registry.list(undefined, { signal });
+		for (const row of data) {
+			const model = `${row.providerID}/${row.modelID}`;
+			const tier = row.cost?.[0];
+			if (
+				!tier ||
+				!(tier.input > 0 || tier.output > 0) ||
+				!missing.delete(model)
+			)
+				continue;
+			result.push({
+				model,
+				input: tier.input,
+				output: tier.output,
+				cacheRead: tier.cache?.read ?? 0,
+				cacheWrite: tier.cache?.write ?? 0,
+			});
+		}
+	} catch {
+		signal.throwIfAborted();
+	}
+	if (missing.size) {
+		try {
+			result.push(...(await modelPrices([...missing], signal)));
+		} catch {
+			signal.throwIfAborted();
+		}
+	}
+	return result;
 }

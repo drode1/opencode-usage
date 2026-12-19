@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { indexCatalog, pickPrice } from "../src/model-prices.js";
+import { describe, expect, it, vi } from "vitest";
+import { indexCatalog, pickPrice, usagePrices } from "../src/model-prices.js";
 
 const catalog = indexCatalog({
 	anthropic: {
@@ -45,4 +45,74 @@ describe("models.dev list prices", () => {
 		expect(pickPrice(catalog, "cursor/composer")).toBeUndefined();
 		expect(pickPrice(catalog, "no-slash")).toBeUndefined();
 	});
+});
+
+it("prefers the matching configured tier, then fills only missing prices from the catalog", async () => {
+	const signal = new AbortController().signal;
+	const list = vi.fn(async () => ({
+		data: [
+			{
+				providerID: "other",
+				modelID: "gpt",
+				cost: [{ input: 100, output: 101 }],
+			},
+			{
+				providerID: "openai",
+				modelID: "gpt",
+				cost: [
+					{ input: 2, output: 10, cache: { read: 0.25, write: 1 } },
+					{ input: 99, output: 99 },
+				],
+			},
+		],
+	}));
+	const registry = { list } as unknown as Parameters<typeof usagePrices>[0];
+	const fetch = vi.fn(async () => ({
+		ok: true,
+		json: async () => ({
+			openai: {
+				models: {
+					gpt: { cost: { input: 30, output: 50 } },
+					other: {
+						cost: { input: 1, output: 5, cache_read: 0.1, cache_write: 0.5 },
+					},
+				},
+			},
+		}),
+	}));
+	vi.stubGlobal("fetch", fetch);
+	try {
+		expect(
+			await usagePrices(registry, Array(65).fill("openai/gpt"), signal),
+		).toEqual([]);
+		expect(list).not.toHaveBeenCalled();
+		const own = {
+			model: "openai/gpt",
+			input: 2,
+			output: 10,
+			cacheRead: 0.25,
+			cacheWrite: 1,
+		};
+		expect(await usagePrices(registry, ["openai/gpt"], signal)).toEqual([own]);
+		expect(fetch).not.toHaveBeenCalled();
+		expect(
+			await usagePrices(
+				registry,
+				["openai/gpt", "openai/other", "openai/gpt"],
+				signal,
+			),
+		).toEqual([
+			own,
+			{
+				model: "openai/other",
+				input: 1,
+				output: 5,
+				cacheRead: 0.1,
+				cacheWrite: 0.5,
+			},
+		]);
+		expect(fetch).toHaveBeenCalledTimes(1);
+	} finally {
+		vi.unstubAllGlobals();
+	}
 });

@@ -1,5 +1,5 @@
 import { Plugin } from "@opencode/plugin";
-import { modelPrices } from "./model-prices.js";
+import { usagePrices } from "./model-prices.js";
 import {
 	RuneSubscriptions,
 	SubscriptionUsage,
@@ -8,6 +8,8 @@ import {
 	applyReset,
 	loadSubscriptionQuotas,
 } from "./opencode-subscription-usage.js";
+import { historyPage } from "./usage-history.js";
+import { UsageHistory } from "./usage-history-rpc.js";
 
 export default Plugin.define({
 	id: "usage",
@@ -18,7 +20,11 @@ export default Plugin.define({
 					applyReset(ctx.integration, input, signal),
 				quotas: (_input, { signal }) =>
 					loadSubscriptionQuotas(ctx.integration, signal),
-				prices: ({ models }, { signal }) => modelPrices(models, signal),
+				prices: ({ models }, { signal }) =>
+					usagePrices(ctx.model, models, signal),
 			});
+		await ctx.rpc.register(UsageHistory, {
+			page: (input, { signal }) => historyPage(ctx, input, signal),
+		});
 	},
 });

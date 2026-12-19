@@ -1,0 +1,382 @@
+import { DatabaseSync } from "node:sqlite";
+import type { Plugin } from "@opencode/plugin";
+import { expect, it } from "vitest";
+import { historyPage, readPage } from "../src/usage-history.js";
+import type { HistoryInput, HistoryPage } from "../src/usage-history-rpc.js";
+
+const now = Date.UTC(2026, 11, 18, 12);
+const start = now - 30 * 86400000;
+const days = Array.from(
+	{ length: 14 },
+	(_, i) => now - (13 - i) * 86400000 - 43200000,
+);
+const anchor = { id: "root", projectID: "p", time: { created: 0 } };
+const input = { sessionID: anchor.id, from: start, to: now };
+const signal = new AbortController().signal;
+const tokens = {
+	input: 10,
+	output: 4,
+	reasoning: 1,
+	cache: { read: 3, write: 2 },
+};
+const fields = {
+	model: { providerID: "openai", id: "gpt" },
+	credentialID: "a",
+	tokens,
+	cost: 1,
+};
+
+function fixture() {
+	const db = new DatabaseSync(":memory:");
+	db.exec(`CREATE TABLE session_v2 (id TEXT PRIMARY KEY,project_id TEXT,parent_id TEXT,title TEXT,
+ time_created INTEGER,time_updated INTEGER,time_archived INTEGER,fork_session_id TEXT,cost REAL,
+ tokens_input INTEGER,tokens_output INTEGER,tokens_reasoning INTEGER,tokens_cache_read INTEGER,tokens_cache_write INTEGER);
+ CREATE TABLE session_message(session_id TEXT,seq INTEGER,type TEXT,time_created INTEGER,data TEXT,PRIMARY KEY(session_id,seq));`);
+	function session(
+		id: string,
+		created: number,
+		updated: number,
+		cost: number,
+		parent: string | null = null,
+		project = "p",
+		fork: string | null = null,
+	) {
+		db.prepare(
+			"INSERT INTO session_v2 VALUES (?,?,?,?,?,?,?,?,?,10,4,1,3,2)",
+		).run(
+			id,
+			project,
+			parent,
+			id,
+			created,
+			updated,
+			id === "archive" ? updated : null,
+			fork,
+			cost,
+		);
+	}
+	session("root", 0, now, 900);
+	let seq = 0;
+	function message(id: string, type: string, created: number, extra: object) {
+		db.prepare("INSERT INTO session_message VALUES (?,?,?,?,?)").run(
+			id,
+			seq++,
+			type,
+			created,
+			JSON.stringify(extra),
+		);
+	}
+	function scan(request: HistoryInput = input) {
+		const pages: HistoryPage[] = [];
+		let cursor: HistoryInput["cursor"];
+		do {
+			const page = readPage(db, anchor, { ...request, cursor }, signal);
+			expect(
+				Buffer.byteLength(JSON.stringify({ output: page })),
+			).toBeLessThanOrEqual(65536);
+			expect(pages.length).toBeLessThan(40);
+			pages.push(page);
+			cursor = page.cursor;
+		} while (cursor);
+		return pages;
+	}
+	return { db, session, message, scan };
+}
+
+it("uses project, archive, active descendants and [from,to) without duplicating forks or running compactions", () => {
+	const { db, session, message, scan } = fixture();
+	session("archive", start, start + 1, 2);
+	session("fresh", now - 5, now - 4, 3);
+	session("child", start, start + 10, 4, "root");
+	session("old", 0, start - 1, 1000);
+	session("future", now, now, 1000);
+	session("foreign", start, now - 1, 1000, null, "q");
+	session("fork", start + 1, now, 600, null, "p", "root");
+	message("fork", "assistant", start, {
+		...fields,
+		time: { completed: start + 2 },
+		cost: 1000,
+	});
+	message("fork", "assistant", start + 2, fields);
+	for (const at of [start - 1, start, now - 1, now]) {
+		message("root", "assistant", at - 1, {
+			...fields,
+			time: { completed: at },
+		});
+		message("root", "compaction", at, {
+			...fields,
+			status: "completed",
+			time: { completed: now + 10 },
+		});
+		message("root", "compaction", at, { ...fields, status: "failed", cost: 2 });
+		message("root", "compaction", at, {
+			...fields,
+			status: "running",
+			cost: 1000,
+		});
+	}
+	message("root", "assistant", start, fields);
+	message("root", "user", start, fields);
+	const [page] = scan();
+	expect(page.status).toBe("ok");
+	expect(
+		page.sessions.map((s) => [s.id, s.tokens, s.cached, s.cost, s.updated]),
+	).toEqual([
+		["fork", 20, 3, 1, now],
+		["root", 160, 24, 13, now],
+		["fresh", 20, 3, 3, now - 4],
+		["archive", 20, 3, 2, start + 1],
+	]);
+	const [today] = scan({ ...input, from: days[13] });
+	expect(today.sessions).toMatchObject([
+		{ id: "fresh", tokens: 20, cached: 3, cost: 3 },
+		{ id: "root", tokens: 60, cached: 9, cost: 4 },
+	]);
+	expect(
+		scan({ ...input, days })[0].accounts.map((a) => [a.day, a.cost, a.input]),
+	).toEqual([
+		[-1, 4, 40],
+		[13, 2, 20],
+	]);
+	db.close();
+});
+
+it.each([true, false])(
+	"uses indexed message activity even when the projector leaves time_updated stale (index: %s)",
+	(indexed) => {
+		const { db, session, message, scan } = fixture();
+		if (indexed)
+			db.exec(
+				"CREATE INDEX message_time ON session_message(session_id, time_created)",
+			);
+		session("stale", 0, start - 1, 1);
+		session("boundary", start + 1, now - 2, 2);
+		const compaction = { ...fields, status: "completed" };
+		message("stale", "compaction", start + 1, compaction);
+		message("boundary", "assistant", now - 2, fields);
+		for (let i = 0; i < 256; i++) message("boundary", "user", now - 2, {});
+		message("boundary", "compaction", now + 1, compaction);
+		const pages = scan();
+		expect(pages.length).toBeGreaterThan(1);
+		expect(pages.every((p) => p.status === "ok")).toBe(true);
+		expect(
+			pages
+				.flatMap((p) => p.sessions)
+				.map((s) => [s.id, s.cost, s.tokens, s.updated]),
+		).toEqual([
+			["boundary", 1, 20, now + 1],
+			["stale", 1, 20, start + 1],
+		]);
+		const providers = scan({ ...input, days });
+		expect(providers.every((p) => p.status === "ok")).toBe(true);
+		expect(
+			providers
+				.flatMap((p) => p.accounts)
+				.reduce((sum, r) => sum + (r.cost ?? 0), 0),
+		).toBe(2);
+		db.close();
+	},
+);
+
+it("groups by provider, credential, model, reported price and exact local day across projects", () => {
+	const { db, session, message, scan } = fixture();
+	session("foreign", start, now - 1, 0, null, "other");
+	message("foreign", "assistant", days[13] - 1, fields);
+	message("root", "assistant", days[13], fields);
+	message("root", "assistant", days[13], { ...fields, cost: 0 });
+	message("root", "assistant", days[13], { ...fields, credentialID: "b" });
+	message("root", "compaction", days[13], {
+		...fields,
+		status: "completed",
+		model: { providerID: "cursor", id: "gpt" },
+	});
+	message("root", "compaction", days[13], {
+		...fields,
+		status: "failed",
+		cost: 500,
+	});
+	message("root", "compaction", days[13], {
+		...fields,
+		status: "running",
+		cost: 500,
+	});
+	message("root", "assistant", days[13], {
+		...fields,
+		credentialID: undefined,
+	});
+	message("root", "compaction", days[13], { status: "completed" });
+	const [page] = scan({ ...input, days });
+	expect(page.status).toBe("partial");
+	expect(page.sessions).toEqual([]);
+	expect(
+		page.accounts.map((a) => [
+			a.providerID,
+			a.credentialID,
+			a.day,
+			a.input,
+			a.output,
+			a.read,
+			a.write,
+			a.cost,
+		]),
+	).toEqual([
+		["openai", "a", 12, 10, 5, 3, 2, 1],
+		["openai", "a", 13, 10, 5, 3, 2, 1],
+		["openai", "a", 13, 10, 5, 3, 2, 0],
+		["openai", "b", 13, 10, 5, 3, 2, 1],
+		["cursor", "a", 13, 10, 5, 3, 2, 1],
+	]);
+	expect(scan()[0].status).toBe("partial");
+	db.close();
+});
+
+it("preserves only known fields of assistant, compaction and lifetime totals", () => {
+	const { db, session, message, scan } = fixture();
+	session("fresh", start + 1, now - 1, 5);
+	db.exec(
+		"UPDATE session_v2 SET tokens_cache_read=NULL, cost=NULL WHERE id='fresh'",
+	);
+	message("root", "assistant", now - 1, {
+		...fields,
+		tokens: undefined,
+		cost: 2,
+	});
+	message("root", "assistant", now - 1, {
+		...fields,
+		tokens: { input: 3, output: -1, reasoning: "bad", cache: { write: 5 } },
+		cost: undefined,
+	});
+	message("root", "compaction", now - 1, {
+		...fields,
+		status: "completed",
+		tokens: { output: 2 },
+		cost: "unknown",
+	});
+	const [page] = scan();
+	expect(page.status).toBe("partial");
+	expect(page.sessions.map((r) => [r.id, r.tokens, r.cached, r.cost])).toEqual([
+		["fresh", 17, undefined, undefined],
+		["root", 10, undefined, 2],
+	]);
+	const [accounts] = scan({ ...input, days });
+	expect(accounts.status).toBe("partial");
+	expect(
+		accounts.accounts.map((r) => [r.input, r.output, r.read, r.write, r.cost]),
+	).toEqual([
+		[undefined, undefined, undefined, undefined, 2],
+		[3, 2, undefined, 5, undefined],
+	]);
+	db.close();
+});
+
+it.each(["cost", "input", "output", "reasoning", "read", "write"])(
+	"marks a single missing assistant %s as partial",
+	(name) => {
+		const { db, message, scan } = fixture();
+		const row = {
+			...fields,
+			tokens: { ...tokens, cache: { ...tokens.cache } },
+		};
+		Reflect.deleteProperty(
+			name === "cost"
+				? row
+				: ["read", "write"].includes(name)
+					? row.tokens.cache
+					: row.tokens,
+			name,
+		);
+		message("root", "assistant", now - 1, row);
+		for (const request of [input, { ...input, days }])
+			expect(scan(request)[0].status).toBe("partial");
+		db.close();
+	},
+);
+
+it("paginates escaped titles and identifiers below the actual wire limit", () => {
+	const { db, message, session, scan } = fixture();
+	for (let i = 0; i < 129; i++) {
+		session(`${"\u0001".repeat(120)}${i}`, start, now - 1, 1);
+		message("root", "assistant", now - 1, {
+			...fields,
+			credentialID: `${"\u0001".repeat(100)}${i}`,
+			model: { providerID: "\u0002".repeat(100), id: "\u0003".repeat(100) },
+		});
+	}
+	db.exec("UPDATE session_v2 SET title=printf('%.*c',160,char(1))");
+	const sessions = scan();
+	expect(sessions.length).toBeGreaterThan(3);
+	expect(sessions.flatMap((p) => p.sessions)).toHaveLength(130);
+	const accounts = scan({ ...input, days });
+	expect(accounts.length).toBeGreaterThan(3);
+	expect(accounts.flatMap((p) => p.accounts)).toHaveLength(129);
+	db.close();
+});
+
+it("resumes at byte, row and message limits, skips oversized and corrupt data and checks cancellation", () => {
+	const { db, message, scan } = fixture();
+	const n = 2 * 1024 * 1024;
+	const pad = n - Buffer.byteLength(JSON.stringify({ ...fields, content: "" }));
+	for (const size of [pad, pad, pad + 1, pad])
+		message("root", "assistant", now - 1, {
+			...fields,
+			content: "x".repeat(size),
+		});
+	for (let i = 0; i < 513; i++)
+		message("root", "assistant", now - 1, {
+			...fields,
+			credentialID: `test-${i}`,
+		});
+	db.exec(
+		"INSERT INTO session_message VALUES ('root',600,'assistant',1,'invalid')",
+	);
+	const pages = scan();
+	expect(pages.length).toBeGreaterThan(3);
+	expect(pages.some((p) => p.status === "partial")).toBe(true);
+	expect(
+		pages.flatMap((p) => p.sessions).reduce((n, s) => n + (s.cost ?? 0), 0),
+	).toBe(516);
+	const rows = scan({ ...input, days }).flatMap((p) => p.accounts);
+	expect(rows.reduce((n, r) => n + (r.cost ?? 0), 0)).toBe(516);
+	const stop = new AbortController();
+	stop.abort();
+	expect(() => readPage(db, anchor, input, stop.signal)).toThrow();
+	expect(() =>
+		readPage(db, { ...anchor, time: { created: 1 } }, input, signal),
+	).toThrow();
+	expect(() =>
+		readPage(db, { ...anchor, projectID: "other" }, input, signal),
+	).toThrow();
+	db.close();
+});
+
+it("rejects wrong context, unsupported versions and invalid ranges without exposing the source", async () => {
+	const ctx = {
+		app: { channel: "dev", version: "1.0" },
+		location: { project: { id: "p" } },
+		session: { get: async () => anchor },
+	} as unknown as Plugin.Context;
+	for (const request of [
+		input,
+		{ ...input, from: now },
+		{ ...input, days: [0] },
+		{ ...input, sessionID: "alien" },
+		{ ...input, cursor: { row: 1, seq: -3 } },
+	]) {
+		expect(await historyPage(ctx, request, signal)).toEqual({
+			status: "unavailable",
+			sessions: [],
+			accounts: [],
+		});
+	}
+	const other = {
+		...ctx,
+		location: { project: { id: "q" } },
+		app: { channel: "dev", version: "0.0.0-dev-1497" },
+	} as unknown as Plugin.Context;
+	expect(await historyPage(other, input, signal)).toEqual({
+		status: "unavailable",
+		sessions: [],
+		accounts: [],
+	});
+	await expect(historyPage(ctx, input, AbortSignal.abort())).rejects.toThrow();
+});
