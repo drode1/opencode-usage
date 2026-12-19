@@ -37,9 +37,12 @@ jobs:
     name: Release
     needs: validate
     if: >-
-      github.server_url != 'https://github.com' &&
+      (github.server_url != 'https://github.com' || github.server_url != 'https://github.com') &&
+      github.repository == 'e.remezov/opencode-usage' &&
+      needs.validate.result == 'success' &&
       github.event_name == 'push' &&
       github.ref == 'refs/heads/main' &&
+      github.event.head_commit.message &&
       !contains(github.event.head_commit.message, '[skip ci]')
     runs-on: ubuntu-latest
     permissions:
