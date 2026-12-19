@@ -12,6 +12,9 @@ permissions:
 jobs:
   validate:
     name: Validate
+    outputs:
+      wasm: ${{ steps.wasm.outputs.wasm }}
+      proof: ${{ steps.wasm.outputs.proof }}
     runs-on: ubuntu-latest
     container:
       image: node:24-bookworm
@@ -28,10 +31,25 @@ jobs:
       - name: Install locked dependencies
         run: bash .deploy/setup-ci.sh
       - name: Check
+        id: check
         run: |
           set -euo pipefail
+          rm -rf -- dist
           npm run check
-          git diff --check
+      - name: Export checked WASM
+        id: wasm
+        if: >-
+          (github.server_url != 'https://github.com' || github.server_url != 'https://github.com') &&
+          github.repository == 'e.remezov/opencode-usage' &&
+          github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' &&
+          github.event.head_commit.message &&
+          !contains(github.event.head_commit.message, '[skip ci]')
+        env:
+          COMPILED_SHA256: ${{ steps.check.outputs.compiled_sha256 }}
+        run: sh scripts/build-opencode-wasm.sh export
+      - name: Check diff
+        run: git diff --check
 
   release:
     name: Release
@@ -61,9 +79,18 @@ jobs:
           fetch-depth: 0
           persist-credentials: true
       - name: Install locked dependencies
-        run: bash .deploy/setup-ci.sh
+        run: npm ci
+      - name: Verify WASM from Validate
+        env:
+          VALIDATED_WASM: ${{ needs.validate.outputs.wasm }}
+          WASM_PROOF: ${{ needs.validate.outputs.proof }}
+        run: |
+          set -euo pipefail
+          rm -rf -- dist
+          sh scripts/build-opencode-wasm.sh restore
       - name: Bump, tag, and publish release
         env:
+          WASM_PROOF: ${{ needs.validate.outputs.proof }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_SERVER_URL: ${{ github.server_url }}
           GITHUB_REPOSITORY: ${{ github.repository }}
