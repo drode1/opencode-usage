@@ -2,7 +2,7 @@
 
 ## Область проекта
 
-Репозиторий содержит OpenCode-код плагина Usage: серверный пакет `src/opencode-server.ts` регистрирует RPC квот подписок, `src/gui.tsx` собирает экспериментальное окно, `plugins/usage-insights` — нативный плагин Rune Desktop.
+Репозиторий содержит OpenCode-код плагина Usage: серверный пакет `src/opencode-server.ts` регистрирует RPC квот подписок, `plugins/usage-insights` — нативный плагин Rune Desktop.
 
 Не добавляйте в этот репозиторий OMP-точку входа, marketplace или чтение omp-сессий. OMP-расширение находится в соседнем репозитории `usage-extension`.
 
@@ -14,7 +14,7 @@
 npm run check
 ```
 
-Агрегатор запускает lint, typecheck, сборку WASM и Vite, тесты и `version:check`. Тесты не должны собирать проект повторно. Отдельная проверка манифеста и типов плагина Rune требует сети: `npm run check:rune`.
+Агрегатор запускает lint, typecheck, сборку WASM, тесты и `version:check`. Тесты не должны собирать проект повторно. Отдельная проверка манифеста и типов плагина Rune требует сети: `npm run check:rune`.
 
 ## Версии и выпуск
 

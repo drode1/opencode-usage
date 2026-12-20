@@ -13,7 +13,7 @@ if [ "$#" -eq 0 ] && [ "${GITHUB_JOB:-}" != release ] && [ -z "${WASM_PROOF+x}" 
 fi
 
 # Only the transfer steps see the payload. The post-bump bundle checks the
-# staged file against the same Validate output before Vite inlines it.
+# staged file against the same Validate output before publication.
 unset GITHUB_TOKEN FORGEJO_TOKEN
 exec node --input-type=module - "${1:-bundle}" <<'JS'
 import { createHash } from "node:crypto";
@@ -55,7 +55,7 @@ try {
 		bytes = Buffer.from(encoded, "base64");
 		check(bytes.toString("base64") === encoded, "invalid Base64");
 	} else {
-		check(lstatSync("dist").isDirectory() && readdirSync("dist").length === (exporting ? 2 : 1),
+		check(lstatSync("dist").isDirectory() && readdirSync("dist").length === 1,
 			"unexpected dist contents");
 		const file = exporting ? "dist/usage.wasm" : staged;
 		const stat = lstatSync(file);
@@ -75,14 +75,6 @@ try {
 
 	if (exporting) {
 		const data = bytes.toString("base64");
-		const file = "dist/gui-experimental.cjs";
-		check(lstatSync(file).isFile(), "invalid GUI bundle");
-		const gui = readFileSync(file, "utf8");
-		const prefix = "data:application/wasm;base64,";
-		const index = gui.indexOf(prefix);
-		const quote = gui[index - 1];
-		check(index > 0 && index === gui.lastIndexOf(prefix) && (quote === '"' || quote === "'") &&
-			gui.startsWith(data + quote, index + prefix.length), "GUI differs from compiled module");
 		console.log(`::add-mask::${data}`);
 		appendFileSync(env.GITHUB_OUTPUT, `wasm=${data}\nproof=${proof}\n`);
 	} else if (restoring) {

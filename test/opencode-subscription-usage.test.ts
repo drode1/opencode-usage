@@ -1,5 +1,3 @@
-import { createComponent } from "solid-js";
-import { renderToString } from "solid-js/web";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	applyReset,
@@ -7,7 +5,6 @@ import {
 	parseCodexQuotas,
 	parseCursorQuotas,
 } from "../src/opencode-subscription-usage.js";
-import "./opencode-reset-controls.test.jsx";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -104,12 +101,7 @@ describe("selected Codex reset", () => {
 				integration,
 				new AbortController().signal,
 			);
-			const { LimitsView } = await import("../src/opencode-views.jsx");
-			const html = renderToString(() =>
-				createComponent(LimitsView, { subscriptions, providers: [], rows: [] }),
-			);
-			expect(html).toMatch(/Resets: (?:<!--.*?-->)*0(?:<!--.*?-->)* available/);
-			expect(html).not.toContain("<button");
+			expect(subscriptions[0]?.resetCredits?.availableCount).toBe(0);
 			expect(subscriptions[0]?.resetCredits?.entries).toEqual([]);
 			expect(await apply("second")).toBe("unavailable");
 			expect(
@@ -134,17 +126,6 @@ describe("selected Codex reset", () => {
 				"second",
 			]);
 			expect(quota?.resetCredits?.availableCount).toBe(2);
-			const { LimitsView } = await import("../src/opencode-views.jsx");
-			const html = renderToString(() =>
-				createComponent(LimitsView, {
-					rows: [],
-					providers: [],
-					subscriptions: [quota],
-				}),
-			);
-			expect(html).toContain("Use reset first");
-			expect(html).toContain("Use reset second");
-			expect(html.match(/<button\b/g)).toHaveLength(2);
 			for (const id of ["missing", "expired", "used"])
 				expect(await apply(id)).toBe("unavailable");
 			expect(await apply("second")).toBe("applied");
@@ -188,19 +169,13 @@ describe("selected Codex reset", () => {
 			true,
 		);
 	});
-	it("sends the second equal-expiry credit through the confirmation handler", async () => {
-		const { createResetControls } = await import("../src/opencode-views.jsx");
+	it("applies the selected credit when expiry dates match", async () => {
 		const { apply, fetcher } = fixture("panel");
-		const refresh = vi.fn(async () => {});
-		const panel = createResetControls(apply, refresh);
-		panel.select("second");
-		expect(fetcher).not.toHaveBeenCalled();
-		await Promise.all([panel.confirm("second"), panel.confirm("second")]);
+		await Promise.all([apply("second"), apply("second")]);
 		expect(fetcher).toHaveBeenCalledTimes(2);
 		expect(JSON.parse(String(fetcher.mock.calls[1][1]?.body)).credit_id).toBe(
 			"second",
 		);
-		expect(refresh).toHaveBeenCalledTimes(1);
 	});
 	it.each([
 		["disconnect", "unknown"],

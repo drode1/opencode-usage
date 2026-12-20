@@ -7,18 +7,17 @@
 
 > **Disclaimer.** This is an independent plugin. It is not affiliated with, endorsed by or maintained by the OpenCode project or Anomaly.
 
-A usage plugin for OpenCode: the **My usage** window in Rune Desktop and a server RPC with subscription quotas for Cursor, Codex and Claude. Release tags `vX.Y.Z` point to a commit with the built `dist/` (`usage.wasm`, GUI bundle).
+A usage plugin for OpenCode: the **My usage** window in Rune Desktop and a server RPC with subscription quotas for Cursor, Codex and Claude. Release tags `vX.Y.Z` point to a commit with the built `dist/` (`usage.wasm`).
 
 ## Contents
 
 - `plugins/usage-insights`: native Rune Desktop plugin.
 - `src/opencode-server.ts`: OpenCode server package with the RPC `my-usage-subscriptions` and `@eremezov/opencode-usage.subscriptions` (methods `quotas` and `applyReset`).
-- `src/gui.tsx`: experimental window, built by Vite into `dist/gui-experimental.cjs`.
 - `rust/usage.rs`: WASM aggregation of usage by model and provider.
 
 ## Install
 
-**Rune, My usage.** Download `usage-insights-rune-plugin-vX.Y.Z.zip` from [Releases](https://github.com/drode1/opencode-usage/releases) or take `plugins/usage-insights` from the tag, and copy the whole folder to `<data>/plugins/usage-insights`. On macOS `<data>` is `~/Library/Application Support/rune-opencode`. Allow the plugin on first start and grant `server-write`: Rune needs it for RPC calls over POST. A Codex credit reset still asks for its own confirmation.
+**Rune, My usage.** The package exports `plugins/usage-insights/plugin.toml` as `./gui-experimental`. Skip manual installation if the Git package is active. Manual installation: Download `usage-insights-rune-plugin-vX.Y.Z.zip` from [Releases](https://github.com/drode1/opencode-usage/releases) or take `plugins/usage-insights` from the tag, and copy the whole folder to `<data>/plugins/usage-insights`. On macOS `<data>` is `~/Library/Application Support/rune-opencode`. Allow the plugin on first start and grant `server-write`: Rune needs it for RPC calls over POST. A Codex credit reset still asks for its own confirmation.
 
 **Server package.** Pin an exact tag in `opencode.json`, then restart OpenCode:
 
@@ -32,7 +31,7 @@ A usage plugin for OpenCode: the **My usage** window in Rune Desktop and a serve
 
 ```sh
 npm ci
-npm run check        # lint, typecheck, WASM + Vite build, tests, version:check
+npm run check        # lint, typecheck, WASM build, tests, version:check
 npm run check:rune   # Rune plugin manifest and types
 ```
 

@@ -5,23 +5,24 @@
 	"type": "module",
 	"exports": {
 		"./server": "./src/opencode-server.ts",
-		"./gui-experimental": "./dist/gui-experimental.cjs"
+		"./gui-experimental": "./plugins/usage-insights/plugin.toml"
 	},
 	"scripts": {
 		"check:rune": "sh scripts/check-rune-plugin.sh",
-		"bundle": "sh scripts/build-opencode-wasm.sh && vite build",
+		"bundle": "sh scripts/build-opencode-wasm.sh",
 		"test": "vitest run",
 		"lint": "biome check .",
 		"typecheck": "tsc --noEmit",
 		"version:bump": ".deploy/bump-version.sh",
 		"version:check": ".deploy/validate-versions.sh",
-		"check": "npm run lint && npm run typecheck && npm run bundle && npm test && npm run version:check"
+		"check": "npm run lint && npm run typecheck && npm run bundle && npm test && npm run version:check && node scripts/check-package.cjs"
 	},
 	"overrides": {
 		"cross-spawn": "7.1.2",
 		"glob": "14.0.7",
 		"minimatch": "11.0.10",
-		"tar": "8.1.2"
+		"tar": "8.1.2",
+		"vite": "7.3.8"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "^2.6.4",
@@ -29,10 +30,12 @@
 		"@opencode/plugin": "2.4.4",
 		"@types/node": "^26.6.6",
 		"effect": "4.1.0",
-		"solid-js": "1.9.20",
 		"typescript": "^7.0.2",
-		"vite": "7.3.7",
-		"vite-plugin-solid": "2.11.17",
 		"vitest": "^5.0.5"
-	}
+	},
+	"files": [
+		"src",
+		"plugins/usage-insights",
+		"dist/usage.wasm"
+	]
 }

@@ -1,12 +1,9 @@
 import type {
 	OpenCodeClient,
 	SessionInfo,
-	SessionStatsInfo,
 	TokenUsageInfo,
 	UsageLimitsInfo,
 } from "@opencode/client";
-import { createComponent } from "solid-js";
-import { renderToString } from "solid-js/web";
 import { describe, expect, it } from "vitest";
 import {
 	activityBounds,
@@ -14,7 +11,6 @@ import {
 	loadSessionUsage,
 	openCodeLimitRows,
 } from "../src/opencode-usage.js";
-import { ActivityView } from "../src/opencode-views.js";
 
 const tokens = (input: number): TokenUsageInfo => ({
 	input,
@@ -135,49 +131,6 @@ describe("OpenCode usage", () => {
 			from: new Date(2025, 11, 5).getTime(),
 			to: now.getTime(),
 		});
-	});
-
-	it("labels only the 365 real dates, including zero days", () => {
-		const stats = {
-			range: activityBounds(new Date(2026, 11, 4, 12)),
-			activeDays: 1,
-			steps: 42,
-			activity: [{ date: "2026-12-04", steps: 42 }],
-		} as SessionStatsInfo;
-		const markup = renderToString(() =>
-			createComponent(ActivityView, { stats }),
-		);
-		const swatches =
-			markup.match(/<span\b[^>]*\bclass="usage-day"[^>]*>/g) ?? [];
-		const cells = swatches.filter((swatch) => swatch.includes('role="img"'));
-		const legend = swatches.filter((swatch) => !swatch.includes('role="img"'));
-		const date = new Intl.DateTimeFormat(undefined, {
-			dateStyle: "full",
-			timeZone: "UTC",
-		});
-		const count = new Intl.NumberFormat();
-
-		expect(cells).toHaveLength(365);
-		expect(cells.every((cell) => cell.includes('aria-label="'))).toBe(true);
-		expect(markup).not.toContain('role="tooltip"');
-		expect(cells[0]).toContain('data-level="0"');
-		expect(cells[0]).toContain(
-			`aria-label="${date.format(new Date("2025-12-05"))}: ${count.format(0)} model steps"`,
-		);
-		expect(cells.at(-1)).toContain('data-level="2"');
-		expect(cells.at(-1)).toContain(
-			`aria-label="${date.format(new Date("2026-12-04"))}: ${count.format(42)} model steps"`,
-		);
-		expect(
-			cells.some((cell) =>
-				/grid-row:\s*[2-6];\s*grid-column:\s*1[;"]/.test(cell),
-			),
-		).toBe(false);
-		expect(
-			cells.some((cell) => /grid-row:\s*8;\s*grid-column:\s*53[;"]/.test(cell)),
-		).toBe(false);
-		expect(legend).toHaveLength(5);
-		expect(legend.every((swatch) => !swatch.includes('title="'))).toBe(true);
 	});
 
 	it("sums subagent usage into its root and counts only in-range messages of older sessions", async () => {

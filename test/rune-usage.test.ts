@@ -94,6 +94,7 @@ it("показывает 365 дней, отделяет месяцы и счит
 		{ date: "2024-03-01", steps: 1000 },
 	]);
 	expect(days).toHaveLength(365);
+	expect(new Set(days.map((day) => day.date)).size).toBe(365);
 	expect(days[0]).toMatchObject({ date: "2023-03-03", level: 0 });
 	expect(days.slice(-2)).toMatchObject([
 		{ label: "29.02.2024\n10 model steps", level: 2 },
@@ -587,7 +588,10 @@ it("зарегистрированная панель читает истори�
 	await buttons.get("Use reset")?.();
 	expect(calls).toHaveLength(0);
 	confirm = true;
-	await buttons.get("Use reset")?.();
+	await Promise.all([
+		buttons.get("Use reset")?.(),
+		buttons.get("Use reset")?.(),
+	]);
 	expect(calls).toEqual([
 		{ connectionId: "conn", accountId: "acc", creditId: "sample" },
 	]);

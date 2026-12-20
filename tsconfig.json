@@ -3,19 +3,10 @@
 		"target": "ES2022",
 		"module": "NodeNext",
 		"moduleResolution": "NodeNext",
-		"jsx": "preserve",
-		"jsxImportSource": "solid-js",
 		"strict": true,
 		"noEmit": true,
 		"skipLibCheck": true,
-		"types": ["node", "vitest/globals", "vite/client"]
+		"types": ["node", "vitest/globals"]
 	},
-	"include": [
-		"src/**/*.ts",
-		"src/**/*.tsx",
-		"test/**/*.ts",
-		"test/**/*.tsx",
-		"vite.config.ts",
-		"vitest.config.ts"
-	]
+	"include": ["src/**/*.ts", "test/**/*.ts", "vitest.config.ts"]
 }

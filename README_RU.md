@@ -7,18 +7,17 @@
 
 > **Дисклеймер.** Это независимый плагин. Он не связан с проектом OpenCode и компанией Anomaly, не одобрен и не поддерживается ими.
 
-Плагин Usage для OpenCode: окно **My usage** в Rune Desktop и серверный RPC квот подписок Cursor, Codex и Claude. Теги выпуска `vX.Y.Z` указывают на коммит с собранным `dist/` (`usage.wasm`, GUI-бандл).
+Плагин Usage для OpenCode: окно **My usage** в Rune Desktop и серверный RPC квот подписок Cursor, Codex и Claude. Теги выпуска `vX.Y.Z` указывают на коммит с собранным `dist/` (`usage.wasm`).
 
 ## Состав
 
 - `plugins/usage-insights` — нативный плагин Rune Desktop.
 - `src/opencode-server.ts` — серверный пакет OpenCode: RPC `my-usage-subscriptions` и `@eremezov/opencode-usage.subscriptions` с методами `quotas` и `applyReset`.
-- `src/gui.tsx` — экспериментальное окно, собирается Vite в `dist/gui-experimental.cjs`.
 - `rust/usage.rs` — WASM-свёртка расхода по моделям и провайдерам.
 
 ## Установка
 
-**Rune, My usage.** Скачайте `usage-insights-rune-plugin-vX.Y.Z.zip` из [Releases](https://github.com/drode1/opencode-usage/releases) или возьмите `plugins/usage-insights` из тега и скопируйте папку целиком в `<data>/plugins/usage-insights`. В macOS `<data>` — `~/Library/Application Support/rune-opencode`. При первом запуске подтвердите включение плагина и разрешение `server-write`: Rune требует его для вызовов RPC через POST. Сброс кредита Codex по-прежнему требует отдельного подтверждения.
+**Rune, My usage.** Пакет подключает `./gui-experimental` через `plugins/usage-insights/plugin.toml`. Если плагин уже загружен из Git, не ставьте вторую копию. Для ручной установки: Скачайте `usage-insights-rune-plugin-vX.Y.Z.zip` из [Releases](https://github.com/drode1/opencode-usage/releases) или возьмите `plugins/usage-insights` из тега и скопируйте папку целиком в `<data>/plugins/usage-insights`. В macOS `<data>` — `~/Library/Application Support/rune-opencode`. При первом запуске подтвердите включение плагина и разрешение `server-write`: Rune требует его для вызовов RPC через POST. Сброс кредита Codex по-прежнему требует отдельного подтверждения.
 
 **Серверный пакет.** Закрепите точный тег в `opencode.json` и перезапустите OpenCode:
 
@@ -32,7 +31,7 @@
 
 ```sh
 npm ci
-npm run check        # lint, typecheck, сборка WASM + Vite, тесты, version:check
+npm run check        # lint, typecheck, сборка WASM, тесты, version:check
 npm run check:rune   # манифест и типы плагина Rune
 ```
 
