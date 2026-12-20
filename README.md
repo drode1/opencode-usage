@@ -1,82 +1,86 @@
 # opencode-usage
 
-Плагин Usage для OpenCode: окно **My usage** в Rune Desktop и серверные RPC истории, цен и квот подписок Cursor, Codex и Claude.
+> **Disclaimer.** This is an independent plugin. It is not affiliated with, endorsed by or maintained by the OpenCode project or Anomaly.
+>
+> **Дисклеймер.** Это независимый плагин. Он не связан с проектом OpenCode и компанией Anomaly, не одобрен и не поддерживается ими.
 
-Устанавливайте окно и серверный пакет из одного выпуска. Тег `vX.Y.Z` указывает на коммит в `main` с собранным `dist/` (`usage.wasm`, GUI-бандл).
+[English](#english) · [Русский](#русский)
 
-## My usage
+## English
 
-Обе вкладки показаны на демонстрационных данных. Названия аккаунтов скрыты.
+A usage plugin for OpenCode: the **My usage** window in Rune Desktop and a server RPC with subscription quotas for Cursor, Codex and Claude. Release tags `vX.Y.Z` point to a commit with the built `dist/` (`usage.wasm`, GUI bundle).
 
-**Providers** показывает, сколько квоты израсходовано, когда обновятся лимиты и как менялся расход за последние 14 дней.
+### Contents
 
-![Providers: лимиты и расход по четырём подключениям](docs/screenshots/providers.png)
+- `plugins/usage-insights`: native Rune Desktop plugin.
+- `src/opencode-server.ts`: OpenCode server package with the RPC `my-usage-subscriptions` and `@eremezov/opencode-usage.subscriptions` (methods `quotas` and `applyReset`).
+- `src/gui.tsx`: experimental window, built by Vite into `dist/gui-experimental.cjs`.
+- `rust/usage.rs`: WASM aggregation of usage by model and provider.
 
-**Sessions** показывает расход за выбранный период. Вверху расположена текущая сессия, ниже - остальные сессии проекта.
+### Install
 
-![Sessions: токены, кеш и стоимость пяти сессий за последние семь дней](docs/screenshots/sessions.png)
+**Rune, My usage.** Download `usage-insights-rune-plugin-vX.Y.Z.zip` from [Releases](https://github.com/drode1/opencode-usage/releases) or take `plugins/usage-insights` from the tag, and copy the whole folder to `<data>/plugins/usage-insights`. On macOS `<data>` is `~/Library/Application Support/rune-opencode`. Allow the plugin on first start and grant `server-write`: Rune needs it for RPC calls over POST. A Codex credit reset still asks for its own confirmation.
 
-## Состав
+**Server package.** Pin an exact tag in `opencode.json`, then restart OpenCode:
 
-- `plugins/usage-insights` — нативный плагин Rune Desktop (`plugin.toml`, `init.js`, `view.js`, `activity.js`, локали, иконки).
-- `src/opencode-server.ts` — серверный пакет OpenCode: RPC `my-usage-subscriptions` и `@eremezov/opencode-usage.subscriptions` с методами `quotas`, `prices` и `applyReset`, а также `my-usage-history` с методом `page`.
+```json
+"plugins": [
+  "git+https://github.com/drode1/opencode-usage.git#vX.Y.Z"
+]
+```
+
+### Development
+
+```sh
+npm ci
+npm run check        # lint, typecheck, WASM + Vite build, tests, version:check
+npm run check:rune   # Rune plugin manifest and types
+```
+
+The Rust build needs the toolchain pinned in `rust-toolchain.toml` with `wasm32-unknown-unknown`.
+
+### License
+
+MIT, see [LICENSE](LICENSE).
+
+## Русский
+
+Плагин Usage для OpenCode: окно **My usage** в Rune Desktop и серверный RPC квот подписок Cursor, Codex и Claude. Теги выпуска `vX.Y.Z` указывают на коммит с собранным `dist/` (`usage.wasm`, GUI-бандл).
+
+### Состав
+
+- `plugins/usage-insights` — нативный плагин Rune Desktop.
+- `src/opencode-server.ts` — серверный пакет OpenCode: RPC `my-usage-subscriptions` и `@eremezov/opencode-usage.subscriptions` с методами `quotas` и `applyReset`.
 - `src/gui.tsx` — экспериментальное окно, собирается Vite в `dist/gui-experimental.cjs`.
 - `rust/usage.rs` — WASM-свёртка расхода по моделям и провайдерам.
 
-## Установка
+### Установка
 
-### Rune: My usage
+**Rune, My usage.** Скачайте `usage-insights-rune-plugin-vX.Y.Z.zip` из [Releases](https://github.com/drode1/opencode-usage/releases) или возьмите `plugins/usage-insights` из тега и скопируйте папку целиком в `<data>/plugins/usage-insights`. В macOS `<data>` — `~/Library/Application Support/rune-opencode`. При первом запуске подтвердите включение плагина и разрешение `server-write`: Rune требует его для вызовов RPC через POST. Сброс кредита Codex по-прежнему требует отдельного подтверждения.
 
-Скопируйте папку `plugins/usage-insights` из тега выпуска целиком в `<data>/plugins/usage-insights`. В macOS каталог `<data>` — `~/Library/Application Support/rune-opencode`. При первом запуске подтвердите включение плагина и проверьте запись `usage-insights` в **Settings › Extensions › Plugins**.
+**Серверный пакет.** Закрепите точный тег в `opencode.json` и перезапустите OpenCode:
 
-Подтвердите разрешение `server-write` для My usage. Rune требует его для вызовов RPC через POST, включая чтение квот и цен. Сброс кредита Codex по-прежнему требует отдельного подтверждения в панели.
-
-### Серверный пакет
-
-Установите серверный пакет из локального bare-зеркала по проверенному тегу выпуска. Сверьте SHA коммита тега с источником и подставьте в команду абсолютный путь к зеркалу и тег той же версии, что и окно Rune:
-
-```bash
-opencode plugin add 'git+file:///absolute/path/to/opencode-usage.git#vX.Y.Z'
+```json
+"plugins": [
+  "git+https://github.com/drode1/opencode-usage.git#vX.Y.Z"
+]
 ```
 
-Команда добавляет плагин в глобальную конфигурацию OpenCode. Перезапустите OpenCode. Для отладки можно указать в `plugins` файла `opencode.json` абсолютный путь к готовому каталогу пакета с установленными зависимостями.
+### Разработка
 
-## Как считается история в Rune
-
-`my-usage-history.page` возвращает суммы и курсор. Окно не загружает список моделей, страницы сессий и сообщения с результатами инструментов или `native.messages`. Это важно для [контракта Rune](https://github.com/anomalyco/opencode-rune/blob/7939c5a66431cc79db94c6ac9cd72071d1ff28d9/apps/desktop/src/plugin_host/services/net.rs#L315-L351): ответ одновременно хранится как текст и разобранный JSON. Ограничение числа сообщений на странице не ограничивает размер отдельной свёртки.
-
-- **Сессии.** Активные и архивные сессии проекта группируются по родителю и сортируются по последней активности. Время активности учитывает и последнее сообщение: свёртка может не обновить время сессии. Если сессия целиком попала в период `[from, to)`, берутся её итоги из `session_v2`. Для пересекающих границу сессий берётся время завершения ответа ассистента (при его отсутствии - время создания) и время создания свёртки. Учитывается расход `completed` и `failed`, исключается `running`. Сообщения, скопированные до создания форка, пропускаются.
-- **Провайдеры.** По серверу суммируются сообщения за 30 дней с разбивкой последних 14 дней по местным суткам. Для свёрток учитывается только `completed`. Расход попадает в карточку подключения при совпадении `providerID` и `credentialID`. Если провайдер указал нулевую стоимость, оценка по токенам использует сначала цену модели с сервера, затем [models.dev](https://models.dev). При неизвестной стоимости оценка не подставляется.
-- **Неполные данные.** Если сумма, поле токенов или привязка к подключению неизвестны, запись повреждена, слишком велика или загрузка прервалась, окно помечает результат и сохраняет подтверждённую часть. Прочерк означает отсутствие значения. События `UsageRecorded` уже могут входить в итог сессии. RPC не прибавляет их к сообщениям: событие не даёт однозначной связи с сообщением и подключением. На границах периода и по аккаунтам доступны только метрики самих сообщений.
-- **Старый сервер.** Если RPC истории отсутствует (например, в `0.14.7`), квоты остаются доступны. На вкладке сессий отдельно показываются доступная стоимость текущей сессии за всё время с дочерними сессиями и [статистика проекта](https://github.com/anomalyco/opencode/blob/5b84793faccfc258d866080ae3d9bdc3586c6ae9/packages/core/src/session/stats.ts) за период. В ней ответы учитываются по времени создания, а свёртки - по событиям расхода. Поэтому сумма может отличаться от разбивки по сессиям. Статистика проекта не распределяется по аккаунтам.
-
-### Ограничения адаптера
-
-В OpenCode 2.4.4 контекст серверного плагина не предоставляет проекцию истории с метриками по сессиям и подключениям. Адаптер зависит от внутренней [схемы SQLite](https://github.com/anomalyco/opencode/blob/5b84793faccfc258d866080ae3d9bdc3586c6ae9/packages/core/src/session/sql.ts) и [формата сообщений](https://github.com/anomalyco/opencode/blob/6c2d4d341e4badc500a8f61d4114f9e7662302d1/packages/schema/src/session-message.ts). Проверен на синтетике в `dev-1497`. Для чтения нужен `node:sqlite` и доступ к дескрипторам процесса в macOS или Linux. Поддерживается стандартная БД общих каналов OpenCode v2 и dev. Путь не принимается от клиента. Сервер проверяет доступ к исходной сессии через `ctx.session.get`, совпадение проекта с контекстом, открытый процессом файл и запись с теми же ID, проектом и временем создания. Соединение открывается только для чтения, с отключёнными расширениями. При `OPENCODE_DB`, символьных ссылках в пути, неподтверждённом контексте или несовместимой схеме история недоступна.
-
-На страницу приходится не более 64 сессий, 256 сообщений и 4 МиБ JSON сообщений. Записи больше 2 МиБ пропускаются до извлечения полей. Ответ ограничен 64 строками и 64 КиБ. Окно хранит до 25 000 сессий или 4 096 групп расхода, обрабатывает до 10 000 страниц и выводит по 50 соседних сессий. Смена вкладки, периода, сервера или закрытие окна освобождает накопленные данные. До завершения текущего `RpcAsync` (тайм-аут 15 секунд) в очереди остаётся только последний запрос. Период фиксируется на время просмотра. Каждая страница читается в отдельной транзакции, поэтому для учёта параллельных изменений откройте панель заново.
-
-## Разработка
-
-```bash
+```sh
 npm ci
-npm run check        # lint, typecheck, WASM + Vite build, тесты, version:check
-npm run check:rune   # манифест и типы плагина Rune по закреплённой ревизии контракта
+npm run check        # lint, typecheck, сборка WASM + Vite, тесты, version:check
+npm run check:rune   # манифест и типы плагина Rune
 ```
 
-Rust-сборка требует закреплённый toolchain из `rust-toolchain.toml` (`wasm32-unknown-unknown`).
+Для Rust-сборки нужен toolchain из `rust-toolchain.toml` с `wasm32-unknown-unknown`.
 
-### Регрессия лимита 64 МиБ
+### Лицензия
 
-Из корня проекта с установленными зависимостями запускайте:
+MIT, см. [LICENSE](LICENSE).
 
-```bash
-node --max-heap-size=64 test/rune-usage-memory.mjs
-node --max-heap-size=64 test/rune-usage-memory.mjs server
-```
+## Screenshots / Скриншоты
 
-Первый сценарий трижды открывает зарегистрированную панель с имитацией сервисов Rune и реальным адаптером, затем проверяет 100 переключений при незавершённом RPC. Второй измеряет адаптер после одного и шести обходов обеих вкладок. Генератор создаёт временную файловую БД в отдельном процессе, сверяет SHA-256 до и после чтения и удаляет её. Профиль пользователя и запросы к провайдерам не нужны.
-
-В фикстуре 20 000 сессий, 600 ответов в длинном чате, результат инструмента 32 МиБ и 21 свёртка. Смоделированы ответы на 10 991 376 и 1 178 066 байт и десять записей с `native.messages` по 1 194 968 символов JSON. Ожидается 24 219 токенов и $187.998046875 в текущей сессии, 804 180 токенов и $195490.732421875 по подключению до округления.
-
-В выводе `limit` и `peak` - лимит кучи V8 и наибольшая наблюдаемая занятость в байтах, `largest` - максимальный размер сериализованного ответа. `rssStart`, `rss`, `rssEnd` - начальная, максимальная по замерам и конечная резидентная память процесса чтения в байтах. `maxRSS` - системный максимум, включая краткие пики. `timings` содержит тройки «число запросов, процессорное время в мс, прошедшее время в мс». Лимит кучи не ограничивает RSS, в том числе память SQLite. Сценарий не измеряет сетевую задержку или память самого Rune Desktop.
+![Providers: лимиты и расход по четырём подключениям](docs/screenshots/providers.png)
+![Sessions: токены, кеш и стоимость пяти сессий за последние семь дней](docs/screenshots/sessions.png)

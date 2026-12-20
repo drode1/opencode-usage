@@ -1,0 +1,198 @@
+name: GitHub CI and Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  schedule:
+    # Mirrored version commits can contain [skip ci] or lack a workflow.
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing vX.Y.Z tag (leave empty to check the current revision)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  select:
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.pick.outputs.tag }}
+      skip: ${{ steps.pick.outputs.skip }}
+    steps:
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=""
+          case "$GITHUB_EVENT_NAME" in
+            push) if [[ "$GITHUB_REF_TYPE" == tag ]]; then tag=$GITHUB_REF_NAME; fi ;;
+            workflow_dispatch) tag=$INPUT_TAG ;;
+            schedule)
+              tag=$(gh api "repos/$GITHUB_REPOSITORY/tags?per_page=100" --paginate --jq '.[].name' |
+                awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/' | sort -V | tail -n 1)
+              if [[ -z "$tag" ]] || gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+                echo "skip=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi ;;
+          esac
+          if [[ -n "$tag" && ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Expected a vX.Y.Z tag" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  check:
+    needs: select
+    if: needs.select.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TAG: ${{ needs.select.outputs.tag }}
+    outputs:
+      revision: ${{ steps.revision.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG && format('refs/tags/{0}', env.TAG) || github.sha }}
+          persist-credentials: false
+      - id: revision
+        run: |
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          if [ -n "$TAG" ]; then
+            test "v$(node -p 'require("./package.json").version')" = "$TAG"
+          fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        if: github.event.repository.name == 'opencode-fleet'
+        with:
+          bun-version: '1.4.5'
+      - name: Install shfmt for Guards
+        if: github.event.repository.name == 'opencode-guards'
+        run: sudo apt-get update && sudo apt-get install -y shfmt
+      - name: Get tests for source-free release tags
+        if: env.TAG != '' && (github.event.repository.name == 'opencode-claude-code' || github.event.repository.name == 'opencode-guards' || github.event.repository.name == 'opencode-hindsight')
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: .release-tests
+          persist-credentials: false
+          sparse-checkout: |
+            /test/
+            /guards.test.mjs
+          sparse-checkout-cone-mode: false
+      - name: Install locked dependencies and check the selected revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f rust-toolchain.toml ]]; then
+            rustup target add wasm32-unknown-unknown
+            if [[ -f Cargo.lock ]]; then cargo fetch --locked; fi
+          fi
+          if [[ -f package-lock.json ]]; then npm ci; fi
+          case "$GITHUB_REPOSITORY" in
+            */opencode-claude-code)
+              if [[ -n "$TAG" ]]; then
+                test -s dist/index.js
+                cp -R dist .release-tests/dist
+                cp package.json .release-tests/
+                node --test .release-tests/test/*.test.ts
+              else
+                npm test
+              fi ;;
+            */opencode-hindsight)
+              node --check index.js
+              node --check hindsight-bank.mjs
+              node --check hindsight-token.mjs
+              if [[ ! -f test/hindsight.test.mjs ]]; then
+                mkdir -p test
+                cp .release-tests/test/hindsight.test.mjs test/
+                env -i PATH="$PATH" node --test test/hindsight.test.mjs
+                rm test/hindsight.test.mjs
+              else
+                env -i PATH="$PATH" node --test test/*.test.mjs
+              fi ;;
+            */opencode-guards)
+              if [[ -f guards.test.mjs ]]; then
+                npm run check
+              else
+                cp .release-tests/guards.test.mjs .
+                node --check index.js
+                node --check file-guards.mjs
+                node --test guards.test.mjs
+                rm guards.test.mjs
+              fi ;;
+            */opencode-fleet)
+              sudo mkdir -p /private/tmp/opencode
+              sudo chown "$(id -u)" /private/tmp/opencode
+              bun run test ;;
+            *) npm run check ;;
+          esac
+          git diff --check
+      - name: Pack checked files
+        if: env.TAG != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -d .release-tests ]]; then mv .release-tests "$RUNNER_TEMP/release-tests"; fi
+          node -e '
+            const fs = require("fs")
+            for (const file of require("./package.json").files || []) {
+              if (!/[*?]/.test(file) && !fs.existsSync(file)) throw Error("Missing: " + file)
+            }'
+          out="$RUNNER_TEMP/packages"
+          mkdir -p "$out"
+          npm pack --ignore-scripts --pack-destination "$out"
+          for manifest in plugins/*/plugin.toml; do
+            [[ -f "$manifest" ]] || continue
+            name=$(basename "$(dirname "$manifest")")
+            (cd plugins && zip -qr "$out/${name}-rune-plugin-${TAG}.zip" "$name")
+          done
+      - uses: actions/upload-artifact@v4
+        if: env.TAG != ''
+        with:
+          name: packages
+          path: ${{ runner.temp }}/packages/
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    needs: [select, check]
+    if: needs.select.outputs.tag != '' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ needs.select.outputs.tag }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: out
+      - name: Publish verified tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.select.outputs.tag }}
+          REVISION: ${{ needs.check.outputs.revision }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$REVISION"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release already exists: $TAG"
+          else
+            gh release create "$TAG" out/* --title "$TAG" --generate-notes --verify-tag
+          fi
