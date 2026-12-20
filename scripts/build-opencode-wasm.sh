@@ -41,7 +41,8 @@ try {
 		env.GITHUB_ACTIONS === "true" && env.GITHUB_JOB === (exporting ? "validate" : "release") &&
 		env.GITHUB_EVENT_NAME === "push" && env.GITHUB_REF === "refs/heads/main" &&
 		env.GITHUB_REPOSITORY === "e.remezov/opencode-usage" &&
-		["https://git.example.com", "https://git.example.com/"].includes(env.GITHUB_SERVER_URL) &&
+		createHash("sha256").update((env.GITHUB_SERVER_URL ?? "").replace(/\/$/, "")).digest("hex") ===
+			"6e968aca4b1aa15b2e92b3e70026a271bf6829c533268a0e0786f72e844c25af" &&
 		/^[1-9][0-9]*$/.test(env.GITHUB_RUN_ID ?? "") && /^[0-9a-f]{40}$/.test(env.GITHUB_SHA ?? "") &&
 		execFileSync("git", ["rev-parse", "HEAD"], {
 			encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
