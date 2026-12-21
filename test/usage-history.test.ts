@@ -225,6 +225,7 @@ it("groups by provider, credential, model, reported price and exact local day ac
 		["openai", "a", 13, 10, 5, 3, 2, 0],
 		["openai", "b", 13, 10, 5, 3, 2, 1],
 		["cursor", "a", 13, 10, 5, 3, 2, 1],
+		["openai", "", 13, 10, 5, 3, 2, 1],
 	]);
 	expect(scan()[0].status).toBe("partial");
 	db.close();
@@ -379,4 +380,20 @@ it("rejects wrong context, unsupported versions and invalid ranges without expos
 		accounts: [],
 	});
 	await expect(historyPage(ctx, input, AbortSignal.abort())).rejects.toThrow();
+});
+
+it("continues by sequence if the session becomes eligible for lifetime totals", () => {
+	const { db, session, message } = fixture();
+	session("moving", start, now, 777);
+	for (let i = 0; i < 257; i++)
+		message("moving", "assistant", start + 1, fields);
+	const first = readPage(db, anchor, input, signal);
+	expect(first.sessions[0].cost).toBe(256);
+	expect(first.cursor?.seq).toBe(255);
+	db.prepare("UPDATE session_v2 SET time_updated=? WHERE id='moving'").run(
+		start + 2,
+	);
+	const next = readPage(db, anchor, { ...input, cursor: first.cursor }, signal);
+	expect(next.sessions[0].cost).toBe(1);
+	db.close();
 });

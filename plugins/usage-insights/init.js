@@ -69,6 +69,7 @@ async function loadHistory(server, scope, input, entry, active, redraw) {
 			received = true;
 			const next = data.cursor;
 			if (!next) {
+				entry.complete = true;
 				entry.status = entry.partial ? PARTIAL : "";
 				return;
 			}
@@ -92,6 +93,7 @@ async function loadHistory(server, scope, input, entry, active, redraw) {
 		throw Error();
 	} catch {
 		entry.status = received ? PARTIAL : UNAVAILABLE;
+		entry.retryAt = entry.now() + 15000;
 	} finally {
 		if (active()) {
 			entry.rows = [...totals.values()];
@@ -255,11 +257,24 @@ module.exports = plugin.defineWindow((ctx) => {
 	const count = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 	let snapshotKey = "";
 	let scan;
+	// One server/project/session snapshot. Retain only finished aggregates,
+	// never RPC pages or a failed continuation.
+	const cached = new Map();
 	// RpcAsync cannot be interrupted. Drop retained rows immediately and keep
 	// only the latest selection while a previous request is settling.
 	let running = false;
 	function cancelHistory() {
 		if (!scan) return;
+		if (scan.complete && scan.rows.length <= 4096) {
+			cached.set(scan.key, { rows: scan.rows, status: scan.status });
+			let size = 0;
+			for (const value of cached.values()) size += value.rows.length;
+			while (cached.size > 4 || size > 4096) {
+				const oldest = cached.keys().next().value;
+				size -= cached.get(oldest).rows.length;
+				cached.delete(oldest);
+			}
+		}
 		scan.totals.clear();
 		scan.rows = [];
 		scan = undefined;
@@ -293,9 +308,9 @@ module.exports = plugin.defineWindow((ctx) => {
 			from,
 			snapshot,
 			days,
-			revision,
 		]);
-		if (scan?.key === key) return scan;
+		if (scan?.key === key && (!scan.retryAt || system.Now() < scan.retryAt))
+			return scan;
 		cancelHistory();
 		const entry = {
 			key,
@@ -315,7 +330,11 @@ module.exports = plugin.defineWindow((ctx) => {
 			now: () => system.Now(),
 		};
 		scan = entry;
-		drain();
+		const hit = cached.get(key);
+		if (hit) {
+			cached.delete(key);
+			Object.assign(entry, hit, { pending: false, complete: true });
+		} else drain();
 		return entry;
 	}
 
@@ -341,11 +360,11 @@ module.exports = plugin.defineWindow((ctx) => {
 			session?.id,
 			session?.projectId,
 			today,
-			period,
-			revision,
+			system.UtcOffset(now),
 		]);
-		if (stamp !== snapshotKey) {
+		if (stamp !== snapshotKey || now < snapshot || now - snapshot >= 300000) {
 			cancelHistory();
+			cached.clear();
 			if (snapshotKey) {
 				listPrices = new Map();
 				listPriceRequest = null;
@@ -561,7 +580,12 @@ module.exports = plugin.defineWindow((ctx) => {
 					addUsage(month, id, t, row.cost, model);
 					if (daily[row.day]) addUsage(daily[row.day], id, t, row.cost, model);
 				}
-				return { days: daily, month, status: entry.status };
+				return {
+					days: daily,
+					month,
+					status: entry.status,
+					complete: entry.complete,
+				};
 			}
 			const scope = `?location%5Bdirectory%5D=${server.EncodeUri(directory)}`;
 			const integrations = resource(`/api/integration${scope}`);
@@ -615,7 +639,10 @@ module.exports = plugin.defineWindow((ctx) => {
 					usageRow(tr("Yesterday"), value(days[12], ids)),
 					usageRow(
 						tr("Usage Trend"),
-						attributed?.status && days === attributed.days
+						attributed?.status &&
+							days === attributed.days &&
+							(!attributed.complete ||
+								!ids.some((id) => days.some((map) => map.has(id))))
 							? "—"
 							: sparkline(
 									days.map((map) =>
@@ -885,6 +912,31 @@ module.exports = plugin.defineWindow((ctx) => {
 								),
 							),
 							accountRows(account),
+						),
+					);
+			}
+			// The provider-wide cards already include unattributed spend.
+			// Only split it out where we display individual subscriptions.
+			for (const [providerID, group] of accountsByProvider) {
+				const id = JSON.stringify([providerID, ""]);
+				if (attributed?.month.has(id))
+					providerCards.push(
+						usageCard(
+							`${quotaTitle(group[0])} · ${tr("Unattributed")}`,
+							providerIcon(providerID),
+							null,
+							[],
+							[
+								...usageRows([id], attributed.days, attributed.month),
+								...(attributed.status
+									? [
+											ui.text(tr(attributed.status), {
+												size: 12,
+												color: "text-weak",
+											}),
+										]
+									: []),
+							],
 						),
 					);
 			}
@@ -1193,7 +1245,7 @@ module.exports = plugin.defineWindow((ctx) => {
 				),
 			);
 		}
-		if (failed)
+		if (failed || scan?.complete)
 			nodes.splice(
 				1,
 				0,
@@ -1205,6 +1257,10 @@ module.exports = plugin.defineWindow((ctx) => {
 		);
 	}
 	function refresh() {
+		snapshotKey = "";
+		reopen();
+	}
+	function reopen() {
 		cancelHistory();
 		subscriptions = undefined;
 		revision++;
@@ -1224,7 +1280,7 @@ module.exports = plugin.defineWindow((ctx) => {
 				label: tr("My usage"),
 				help: tr("My usage"),
 				onPress: view.Handler(() => {
-					refresh();
+					reopen();
 					layout.OpenPanel("main", {
 						sessionId: props.sessionId,
 						mode: "select",
@@ -1241,7 +1297,7 @@ module.exports = plugin.defineWindow((ctx) => {
 		description: tr("panelDescription"),
 		pane: "side",
 		launcher: false,
-		onClose: refresh,
+		onClose: reopen,
 		render: (view, props) =>
 			render(view, props.directory, sessions.Get(props.sessionId), props.width),
 	});
@@ -1254,7 +1310,7 @@ module.exports = plugin.defineWindow((ctx) => {
 	function open() {
 		const session = sessions.Routed();
 		if (session) {
-			refresh();
+			reopen();
 			layout.OpenPanel("main", {
 				sessionId: session.id,
 				mode: "select",

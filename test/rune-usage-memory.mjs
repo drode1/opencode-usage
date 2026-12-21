@@ -293,6 +293,8 @@ function draw() {
 }
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 for (let i = 0; i < 3; i++) {
+	// Force cold scans on every round, including the pending request below.
+	current.serverId = `server-${i}`;
 	const stopProviders = timer("providers");
 	draw();
 	await settle();
@@ -325,6 +327,7 @@ for (let i = 0; i < 3; i++) {
 	buttons.get("Providers")();
 	close();
 }
+current.serverId = "pending";
 const before = loads;
 let release;
 hold = new Promise((resolve) => {

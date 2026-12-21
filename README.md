@@ -9,6 +9,8 @@
 
 A usage plugin for OpenCode: the **My usage** window in Rune Desktop and a server RPC with subscription quotas for Cursor, Codex and Claude. Release tags `vX.Y.Z` point to a commit with the built `dist/` (`usage.wasm`).
 
+Subscription usage without an account ID appears separately under its provider. Within a session the panel caches up to four completed scans (4096 aggregate rows total) for five minutes. Use **Refresh** to fetch fresh data. The cache never stores message bodies.
+
 ## Contents
 
 - `plugins/usage-insights`: native Rune Desktop plugin.

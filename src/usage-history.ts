@@ -213,7 +213,7 @@ export function readPage(
 			partial = true;
 			continue;
 		}
-		const whole = !days && created >= from && updated < to;
+		const whole = seq < 0 && !days && created >= from && updated < to;
 		let target: SessionRow | undefined;
 		if (!days) {
 			let root = session;
@@ -302,7 +302,7 @@ export function readPage(
 				completed,
 				status,
 				providerID,
-				credentialID,
+				rawCredential,
 				model,
 				price,
 				inp,
@@ -335,11 +335,10 @@ export function readPage(
 				continue;
 			}
 			if (!sum(...parts) && !cost) continue;
-			if (
-				!identifier(providerID) ||
-				!identifier(credentialID) ||
-				!identifier(model)
-			) {
+			// Empty ID is reserved for legacy spend with no account attribution.
+			const credentialID = identifier(rawCredential) ? rawCredential : "";
+			if (!credentialID) partial = true;
+			if (!identifier(providerID) || !identifier(model)) {
 				partial = true;
 				continue;
 			}

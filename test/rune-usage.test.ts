@@ -790,6 +790,7 @@ function createRuneProviders(options: {
 	timers?: Array<() => void>;
 	language?: "en" | "ru";
 	now?: number;
+	clock?: () => number;
 	prices?: Record<string, unknown>[];
 	requests?: string[];
 	historyCalls?: HistoryInput[];
@@ -962,7 +963,7 @@ function createRuneProviders(options: {
 			List: () => [session],
 		},
 		Composer: { Directory: () => "/fixture" },
-		System: { Now: () => now, UtcOffset: () => 0 },
+		System: { Now: options.clock ?? (() => now), UtcOffset: () => 0 },
 		Dialog: {
 			ConfirmAsync: async () => false,
 			AlertAsync: async () => {},
@@ -1810,3 +1811,96 @@ it.each(["en", "ru"])(
 		expect(bars(found[0])[0]).toBe(`Codex · 100% ${used}`);
 	},
 );
+
+it("reuses completed scans, expires them and isolates servers", async () => {
+	let now = Date.UTC(2026, 11, 10, 12);
+	const calls: HistoryInput[] = [];
+	const { draw, close, session } = createRuneProviders({
+		clock: () => now,
+		historyCalls: calls,
+		quotas: [openaiAccount("fixture", "conn-aaaaaa", "a", [])],
+		history: () => ({
+			ok: true,
+			json: {
+				output: {
+					status: "partial",
+					sessions: [],
+					accounts: [
+						{
+							providerID: "openai",
+							credentialID: "",
+							model: "gpt",
+							day: 13,
+							input: 81,
+							cost: 3,
+						},
+						{
+							providerID: "openai",
+							credentialID: "conn-aaaaaa",
+							model: "gpt",
+							day: 13,
+							input: 17,
+							cost: 2,
+						},
+					],
+				},
+			},
+		}),
+	});
+	const tree = await draw();
+	pressButton(tree, "Sessions");
+	await draw();
+	close();
+	now += 1000;
+	pressButton(await draw(), "Providers");
+	const text = textValues(await draw()).join(" ");
+	expect(calls).toHaveLength(2);
+	expect(text).toContain("Unattributed");
+	expect(text).toContain("$3.00 · 81");
+	expect(text).toContain("$2.00 · 17");
+	expect(text).not.toContain("$5.00");
+	pressButton(await draw(), "Refresh");
+	await draw();
+	expect(calls).toHaveLength(3);
+	now += 301000;
+	await draw();
+	expect(calls).toHaveLength(4);
+	session.serverId = "another";
+	await draw();
+	expect(calls).toHaveLength(5);
+});
+
+it("retries a failed scan on a later render without caching the failure", async () => {
+	let now = Date.UTC(2026, 11, 10, 12);
+	const calls: HistoryInput[] = [];
+	const { draw } = createRuneProviders({
+		clock: () => now,
+		quotas: [],
+		historyCalls: calls,
+		history: () =>
+			calls.length === 1
+				? { ok: false, status: 503 }
+				: {
+						ok: true,
+						json: {
+							output: {
+								status: "ok",
+								sessions: [
+									{
+										id: "test",
+										title: "Recovered",
+										tokens: 12,
+										updated: now - 1,
+									},
+								],
+							},
+						},
+					},
+	});
+	pressButton(await draw(), "Sessions");
+	expect(textValues(await draw()).join(" ")).toContain("History unavailable");
+	expect(calls).toHaveLength(1);
+	now += 16000;
+	expect(textValues(await draw())).toContain("Recovered");
+	expect(calls).toHaveLength(2);
+});
