@@ -9,9 +9,11 @@
 
 A usage plugin for OpenCode: the **My usage** window in Rune Desktop and a server RPC with subscription quotas for Cursor, Codex, Claude and OpenCode. Go and Console limits are read per connection without changing the active workspace. Release tags `vX.Y.Z` point to a commit with the built `dist/` (`usage.wasm`).
 
-Subscription usage without an account ID appears separately under its provider. Within a session the panel caches up to four completed scans (4096 aggregate rows total) for five minutes. Use **Refresh** to fetch fresh data. The cache never stores message bodies.
+Usage without an account ID appears separately for providers with subscriptions. **Refresh** retries a failed load once loading stops. A completed scan with incomplete data keeps its known totals.
 
-For an optional estimate, place `usage-estimate.json` beside `opencode.db` with `providerID`, `first` and `second` (connection IDs), `percent` (1–99 for the first account), `from` (inclusive) and `to` (exclusive) in Unix milliseconds. Only unassigned usage in this window is split, and only when both subscriptions are visible. Estimates are labeled. Remove the file and refresh to revert; the database stays unchanged.
+For up to five minutes, the window reuses up to four small scans (4096 aggregate rows total) and one larger session list (up to 25,000 rows). Changing the period replaces the large list. The window discards the snapshot when the server, directory, project, session, local day or UTC offset changes, or when it detects a different set of subscription accounts. No message bodies are cached.
+
+For an optional estimate, place `usage-estimate.json` beside `opencode.db` with `providerID`, `first` and `second` (connection IDs), `percent` (1–99 for the first account), `from` (inclusive) and `to` (exclusive) in Unix milliseconds. Only unassigned usage in this window is split, and only when both subscriptions are visible. Cards include the allocated amounts without a percentage note. To revert, remove the file and reopen the panel after the cache expires. The database stays unchanged.
 
 ## Contents
 

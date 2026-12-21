@@ -13,9 +13,10 @@ import type { HistoryInput, HistoryPage } from "./usage-history-rpc.js";
 
 const MAX_RECORD = 2 * 1024 * 1024;
 const MAX_BYTES = 4 * 1024 * 1024;
-const MAX_SESSIONS = 64;
+const MAX_SESSIONS = 256;
 const MAX_MESSAGES = 256;
 const MAX_ROWS = 64;
+const SESSION_ROWS = 160;
 const MAX_ID = 128;
 const MAX_REPLY = 64 * 1024;
 
@@ -171,7 +172,7 @@ const fields = `json_extract(data, '$.time.completed', '$.status',
 	'$.tokens.cache.read', '$.tokens.cache.write')`;
 
 // Send ordinary account rows even to windows opened before estimates existed.
-// Keep the rule on both shares so newer panels can label them without rescaling.
+// Keep the rule on both shares so panels can regroup them if a connection is missing.
 function allocate(row: AccountRow): AccountRow[] {
 	const { estimate } = row;
 	if (!estimate) return [row];
@@ -205,20 +206,28 @@ export function readPage(
 			.get(anchor.id, project, anchor.time.created)
 	)
 		throw Error();
-	const columns = `rowid AS n, substr(id,1,129) AS id, substr(parent_id,1,129) AS parent_id,
+	const identity = `rowid AS n, substr(id,1,129) AS id`;
+	const columns = `${identity}, substr(parent_id,1,129) AS parent_id,
 		CASE WHEN octet_length(title)<=65536 THEN substr(title,1,160) END AS title`;
 	const parent = db.prepare(
 		`SELECT ${columns} FROM session_v2 WHERE id=? AND project_id=?`,
 	);
 	// Compactions can record spend without touching session.time_updated.
 	// session_message_session_time_created_id_idx covers this lookup.
-	const sessions = db.prepare(`SELECT ${columns}, time_created AS created,
+	const rowLimit =
+		!days && input.sessionRows === SESSION_ROWS ? SESSION_ROWS : MAX_ROWS;
+	const sessionLimit = days ? MAX_SESSIONS : rowLimit;
+	const totalsColumns = days
+		? ""
+		: `, cost, tokens_cache_read AS cached,
+		tokens_input AS inp, tokens_output AS out, tokens_reasoning AS reason, tokens_cache_write AS written`;
+	const sessions =
+		db.prepare(`SELECT ${days ? identity : columns}, time_created AS created,
 		max(time_updated, coalesce((SELECT max(time_created) FROM session_message
 			WHERE session_id=session_v2.id), time_updated)) AS updated,
-		fork_session_id IS NOT NULL AS fork, cost, tokens_cache_read AS cached,
-		tokens_input AS inp, tokens_output AS out, tokens_reasoning AS reason, tokens_cache_write AS written
+		fork_session_id IS NOT NULL AS fork${totalsColumns}
 		FROM session_v2 WHERE rowid <= ? ${days ? "" : "AND project_id=?"}
-		ORDER BY rowid DESC LIMIT ${MAX_SESSIONS}`);
+		ORDER BY rowid DESC LIMIT ${sessionLimit}`);
 	const messages =
 		db.prepare(`SELECT seq, substr(type,1,16) AS type, time_created AS created, octet_length(data) AS bytes
 		FROM session_message WHERE session_id=? AND seq>? ORDER BY seq LIMIT ?`);
@@ -267,7 +276,7 @@ export function readPage(
 		replyRows += rows.length;
 		for (const item of rows)
 			replyBytes += Buffer.byteLength(JSON.stringify(item)) + 256;
-		return replyRows <= MAX_ROWS && replyBytes < MAX_REPLY - 512;
+		return replyRows <= rowLimit && replyBytes < MAX_REPLY - 512;
 	}
 	const page = sessions.all(row, ...(days ? [] : [project]));
 	for (const session of page) {
@@ -453,5 +462,5 @@ export function readPage(
 	}
 	row--;
 	seq = -1;
-	return result(page.length === MAX_SESSIONS && row > 0);
+	return result(page.length === sessionLimit && row > 0);
 }

@@ -9,7 +9,7 @@ const { calendar, localDay, activityRanges } = require("./activity");
 // request, so only this compact RPC may supply history to the window.
 const SESSION_PAGE = 50;
 const PARTIAL = "Partial usage. Some history is unavailable.";
-const UNAVAILABLE = "History unavailable. Check the server plugin and refresh.";
+const UNAVAILABLE = "History unavailable. Check the server plugin.";
 
 async function loadHistory(server, scope, input, entry, active, redraw) {
 	let cursor;
@@ -38,7 +38,7 @@ async function loadHistory(server, scope, input, entry, active, redraw) {
 				!response.ok ||
 				!["ok", "partial"].includes(data?.status) ||
 				!Array.isArray(rows) ||
-				rows.length > 64
+				rows.length > (input.sessionRows ?? 64)
 			)
 				throw Error();
 			entry.partial ||= data.status === "partial";
@@ -55,7 +55,10 @@ async function loadHistory(server, scope, input, entry, active, redraw) {
 					: row.id;
 				const prev = totals.get(key);
 				if (!prev) {
-					if (totals.size >= limit) throw Error();
+					if (totals.size >= limit) {
+						entry.status = PARTIAL;
+						return;
+					}
 					totals.set(key, { ...row });
 				} else {
 					for (const name of input.days
@@ -91,12 +94,13 @@ async function loadHistory(server, scope, input, entry, active, redraw) {
 				redraw();
 			}
 		}
-		throw Error();
+		entry.status = PARTIAL;
 	} catch {
 		entry.status = received ? PARTIAL : UNAVAILABLE;
 		entry.retryAt = entry.now() + 15000;
 	} finally {
 		if (active()) {
+			entry.settled = true;
 			entry.rows = [...totals.values()];
 			totals.clear();
 			if (!input.days) entry.rows.sort((a, b) => b.updated - a.updated);
@@ -154,6 +158,7 @@ module.exports = plugin.defineWindow((ctx) => {
 	const labels = ["Today", "Last 7 days", "Last 30 days", "This month"];
 	let period = "7d";
 	let subscriptions;
+	let accountKey = "";
 	let resetPending = false;
 	function quotas(owner, directory, now) {
 		const key = JSON.stringify([owner, directory, revision]);
@@ -199,8 +204,19 @@ module.exports = plugin.defineWindow((ctx) => {
 					'required capability "server-write"',
 				)
 			) {
+				entry.permissionDenied = true;
 				entry.error = tr("My usage requires server-write permission");
 			} else if (response?.ok && Array.isArray(rows)) {
+				const next = JSON.stringify(
+					rows.map((a) => [
+						a.providerID,
+						a.connectionId,
+						a.accountId,
+						a.account,
+					]),
+				);
+				if (accountKey && next !== accountKey) resetSnapshot(system.Now());
+				accountKey = next;
 				entry.rows = rows;
 			} else if (!retry && ![401, 403, 429].includes(response?.status)) {
 				setTimeout(() => load(true), 1000);
@@ -223,24 +239,30 @@ module.exports = plugin.defineWindow((ctx) => {
 		return entry;
 	}
 	// models.dev list prices for models whose provider reports no price.
-	// `null` marks a model the catalog does not know; Refresh asks again.
-	let listPrices = new Map();
+	// `null` marks a model the catalog does not know for this snapshot.
+	const listPrices = new Map();
 	let listPriceRequest = null;
+	let priceFailed = false;
 	function requestListPrices(owner, directory, models) {
 		if (listPriceRequest || !owner || !models.length) return;
-		const request = server
-			.RpcAsync(
-				"my-usage-subscriptions",
-				"prices",
-				{ models },
-				{ server: owner, directory },
+		const request = Promise.resolve()
+			.then(() =>
+				server.RpcAsync(
+					"my-usage-subscriptions",
+					"prices",
+					{ models },
+					{ server: owner, directory },
+				),
 			)
 			.then((response) => {
 				const rows = response.json?.output ?? response.json;
 				if (!response.ok || !Array.isArray(rows)) throw Error();
 				return rows;
 			})
-			.catch(() => [])
+			.catch(() => {
+				if (listPriceRequest === request) priceFailed = true;
+				return [];
+			})
 			.then((rows) => {
 				if (listPriceRequest !== request) return;
 				for (const model of models) listPrices.set(model, null);
@@ -261,12 +283,15 @@ module.exports = plugin.defineWindow((ctx) => {
 	// One server/project/session snapshot. Retain only finished aggregates,
 	// never RPC pages or a failed continuation.
 	const cached = new Map();
+	let largeSessions;
 	// RpcAsync cannot be interrupted. Drop retained rows immediately and keep
 	// only the latest selection while a previous request is settling.
 	let running = false;
 	function cancelHistory() {
 		if (!scan) return;
-		if (scan.complete && scan.rows.length <= 4096) {
+		if (scan.complete && scan.rows.length > 4096) {
+			largeSessions = { key: scan.key, rows: scan.rows, status: scan.status };
+		} else if (scan.complete) {
 			cached.set(scan.key, { rows: scan.rows, status: scan.status });
 			let size = 0;
 			for (const value of cached.values()) size += value.rows.length;
@@ -322,7 +347,7 @@ module.exports = plugin.defineWindow((ctx) => {
 				sessionID: session.id,
 				from,
 				to: snapshot,
-				...(days ? { days } : {}),
+				...(days ? { days } : { sessionRows: 160 }),
 			},
 			rows: [],
 			offset: 0,
@@ -331,14 +356,29 @@ module.exports = plugin.defineWindow((ctx) => {
 			now: () => system.Now(),
 		};
 		scan = entry;
-		const hit = cached.get(key);
+		// Evict the large list before starting another session period.
+		const hit = largeSessions?.key === key ? largeSessions : cached.get(key);
+		if (!days) largeSessions = undefined;
 		if (hit) {
 			cached.delete(key);
-			Object.assign(entry, hit, { pending: false, complete: true });
+			Object.assign(entry, hit, {
+				pending: false,
+				complete: true,
+				settled: true,
+			});
 		} else drain();
 		return entry;
 	}
 
+	function resetSnapshot(now) {
+		cancelHistory();
+		cached.clear();
+		largeSessions = undefined;
+		listPrices.clear();
+		listPriceRequest = null;
+		priceFailed = false;
+		snapshot = now;
+	}
 	let snapshot = 0;
 	let rangeKey = "";
 	let ranges = [];
@@ -364,14 +404,10 @@ module.exports = plugin.defineWindow((ctx) => {
 			system.UtcOffset(now),
 		]);
 		if (stamp !== snapshotKey || now < snapshot || now - snapshot >= 300000) {
-			cancelHistory();
-			cached.clear();
-			if (snapshotKey) {
-				listPrices = new Map();
-				listPriceRequest = null;
-			}
+			resetSnapshot(now);
+			subscriptions = undefined;
+			accountKey = "";
 			snapshotKey = stamp;
-			snapshot = now;
 		}
 		function resource(path) {
 			return owner && directory
@@ -397,11 +433,15 @@ module.exports = plugin.defineWindow((ctx) => {
 		const nodes = [];
 		const line = (text) => nodes.push(ui.text(text));
 		let failed = false;
+		let pending = false;
 		const failure = (text) => {
 			failed = true;
 			line(tr(text));
 		};
-		const loading = (text) => nodes.push(loadingBar(text));
+		const loading = (text) => {
+			pending = true;
+			nodes.push(loadingBar(text));
+		};
 		const button = (text, active, fn) =>
 			ui.button({
 				text,
@@ -542,6 +582,8 @@ module.exports = plugin.defineWindow((ctx) => {
 				const resource = server.Resource(statsPath, revision, false, {
 					server: owner,
 				});
+				if (resource.status === "error") failed = true;
+				if (resource.status === "loading") pending = true;
 				if (
 					resource.status !== "ready" ||
 					!Array.isArray(resource.json?.data?.models)
@@ -565,10 +607,8 @@ module.exports = plugin.defineWindow((ctx) => {
 			function credentialStats() {
 				const days = Array.from({ length: 14 }, (_, i) => midnightAt(13 - i));
 				const entry = history(owner, directory, session, midnightAt(29), days);
-				if (entry.status === UNAVAILABLE || entry.status === PARTIAL)
-					failed = true;
+				if (entry.retryAt && !entry.legacy) failed = true;
 				const month = new Map();
-				const estimates = new Map();
 				const daily = days.map(() => new Map());
 				for (const row of entry.rows) {
 					const model = `${row.providerID}/${row.model}`;
@@ -602,18 +642,10 @@ module.exports = plugin.defineWindow((ctx) => {
 						const cost = row.cost === undefined ? undefined : scale(row.cost);
 						addUsage(month, id, t, cost, model);
 						if (daily[row.day]) addUsage(daily[row.day], id, t, cost, model);
-						if (matched)
-							estimates.set(
-								id,
-								connection === split.first
-									? split.percent
-									: 100 - split.percent,
-							);
 					}
 				}
 				return {
 					days: daily,
-					estimates,
 					month,
 					status: entry.status,
 					complete: entry.complete,
@@ -758,9 +790,9 @@ module.exports = plugin.defineWindow((ctx) => {
 				);
 			}
 			if (subs?.error) {
-				failed = true;
+				if (!subs.permissionDenied) failed = true;
 				line(
-					tr("Could not load subscription quotas: {{reason}}. Try Refresh.", {
+					tr("Could not load subscription quotas: {{reason}}.", {
 						reason: subs.error,
 					}),
 				);
@@ -814,24 +846,11 @@ module.exports = plugin.defineWindow((ctx) => {
 					account.connectionId && attributed ? attributed.status : UNAVAILABLE;
 				if (status)
 					rows.push(ui.text(tr(status), { size: 12, color: "text-weak" }));
-				const percent = attributed?.estimates.get(
-					JSON.stringify([account.providerID, account.connectionId]),
-				);
-				if (percent)
-					rows.push(
-						ui.text(
-							tr("Includes an estimated {{n}}% share of unattributed usage.", {
-								n: percent,
-							}),
-							{ size: 12, color: "text-weak", wrap: true },
-						),
-					);
 				if (account.providerID !== "openai") return rows;
 				const bound = boundCredits(account);
 				if (bound.mismatch) {
-					failed = true;
 					rows.push(
-						ui.text(tr("Reset data belongs to another account. Try Refresh."), {
+						ui.text(tr("Reset data belongs to another account."), {
 							size: 12,
 							color: "text-weak",
 						}),
@@ -840,11 +859,10 @@ module.exports = plugin.defineWindow((ctx) => {
 				}
 				const credits = bound.credits;
 				if (!credits) {
-					failed = true;
 					rows.push(
 						usageRow(
 							tr("Rate Limit Resets"),
-							tr("Reset availability unknown. Try Refresh."),
+							tr("Reset availability unknown."),
 						),
 					);
 					return rows;
@@ -1035,13 +1053,17 @@ module.exports = plugin.defineWindow((ctx) => {
 				integrations?.status === "loading"
 			)
 				loading(tr("Loading connected providers…"));
-			else failure("Could not load connected providers. Try Refresh.");
+			else if (owner && directory)
+				failure("Could not load connected providers.");
+			if (limitsResource?.status === "loading" && (!hasGo || !hasConsole))
+				pending = true;
 			if (limitsResource?.status === "loading" && !subs?.rows?.length)
 				loading(tr("Loading quotas…"));
 			nodes.push(...cardRows(providerCards, width));
 			requestListPrices(owner, directory, [...missingPrices]);
+			if (priceFailed) failure("Could not load model prices.");
 			if (!hasGo && !hasConsole && limitsResource?.status === "error")
-				failure("Could not load OpenCode limits. Try Refresh.");
+				failure("Could not load OpenCode limits.");
 			if (
 				!hasGo &&
 				!hasConsole &&
@@ -1059,8 +1081,9 @@ module.exports = plugin.defineWindow((ctx) => {
 			if (!projectScan) line(tr("Project session usage unavailable."));
 			else {
 				const scan = projectScan;
+				if (scan.retryAt && !scan.legacy) failed = true;
 				if (scan.status === UNAVAILABLE || scan.status === PARTIAL)
-					failure(scan.status);
+					line(tr(scan.status));
 				else if (scan.status) loading(tr(scan.status));
 				if (scan.legacy) {
 					// Session.usage is the last step, not a session total. Desktop's
@@ -1076,6 +1099,7 @@ module.exports = plugin.defineWindow((ctx) => {
 						`/api/experimental/session/stats?from=${from}&to=${snapshot}&project=${server.EncodeUri(project)}&timezone=UTC&tools=none`,
 					);
 					const data = stats?.json?.data;
+					if (stats?.status === "error") failed = true;
 					if (stats?.status === "loading") loading(tr("Loading usage…"));
 					if (
 						stats?.status === "ready" &&
@@ -1221,6 +1245,8 @@ module.exports = plugin.defineWindow((ctx) => {
 						server: owner,
 					});
 					const data = res.json?.data;
+					if (res.status === "error") failed = true;
+					if (res.status === "loading") pending = true;
 					if (
 						res.status !== "ready" ||
 						data?.range?.from !== from ||
@@ -1300,7 +1326,12 @@ module.exports = plugin.defineWindow((ctx) => {
 				),
 			);
 		}
-		if (failed || scan?.complete)
+		if (
+			failed &&
+			!pending &&
+			(!scan || scan.settled) &&
+			(tab !== "Providers" || !listPriceRequest)
+		)
 			nodes.splice(
 				1,
 				0,
@@ -1319,7 +1350,8 @@ module.exports = plugin.defineWindow((ctx) => {
 		cancelHistory();
 		subscriptions = undefined;
 		revision++;
-		listPrices = new Map();
+		listPrices.clear();
+		priceFailed = false;
 		listPriceRequest = null;
 		changed.Fire();
 	}

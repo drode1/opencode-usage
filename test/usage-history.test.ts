@@ -487,3 +487,16 @@ it("paginates estimated pairs atomically and preserves all usage", () => {
 	]);
 	db.close();
 });
+
+it("requires opt-in for larger session replies and preserves the cursor", () => {
+	const { db, session, scan } = fixture();
+	for (let i = 0; i < 350; i++) session(`chat-${i}`, start, now - 1, 1);
+	const legacy = scan();
+	const wide = scan({ ...input, sessionRows: 160 });
+	expect(legacy.every((page) => page.sessions.length <= 64)).toBe(true);
+	expect(wide[0].sessions).toHaveLength(160);
+	expect(wide.flatMap((page) => page.sessions)).toEqual(
+		legacy.flatMap((page) => page.sessions),
+	);
+	db.close();
+});

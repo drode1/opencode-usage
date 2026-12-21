@@ -108,17 +108,22 @@ function checkWire(text) {
 	assert(largest <= 65536);
 	assert(!/native|summary|content|tool|metadata/.test(text));
 }
-function verify(round) {
+function verify(round, providers = round) {
 	assert.deepEqual(sums, {
 		sessions: (sessions - 1) * round,
 		tokens: expected * round,
 		cached: sequence * 11 * round,
 		cost: cost * round,
-		providerTokens: providerTokens * round,
-		providerCost: providerCost * round,
+		providerTokens: providerTokens * providers,
+		providerCost: providerCost * providers,
 	});
 }
-const timings = { providers: [], sessions: [] };
+const timings = {
+	providers: [],
+	sessions: [],
+	warmProviders: [],
+	warmSessions: [],
+};
 function timer(key) {
 	const start = process.cpuUsage();
 	const wall = performance.now();
@@ -240,7 +245,7 @@ const server = {
 		}
 	},
 };
-let render, close;
+let render, close, changePeriod;
 const buttons = new Map();
 const cells = [];
 const ui = {
@@ -251,7 +256,9 @@ const ui = {
 	box() {},
 	hex: (x) => x,
 	icon() {},
-	select() {},
+	select(props) {
+		changePeriod = props.onChange;
+	},
 };
 const services = {
 	Server: server,
@@ -292,10 +299,11 @@ function draw() {
 	sample();
 }
 const settle = () => new Promise((resolve) => setImmediate(resolve));
-for (let i = 0; i < 3; i++) {
-	// Force cold scans on every round, including the pending request below.
-	current.serverId = `server-${i}`;
-	const stopProviders = timer("providers");
+for (let i = 0; i < 6; i++) {
+	const warm = i % 2;
+	current.serverId = `server-${Math.floor(i / 2)}`;
+	const beforeProviders = loads;
+	const stopProviders = timer(warm ? "warmProviders" : "providers");
 	draw();
 	await settle();
 	draw();
@@ -305,10 +313,12 @@ for (let i = 0; i < 3; i++) {
 	draw();
 	stopProviders();
 	assert(
-		cells.some((c) => c.includes("$195490.7324 · 804K tokens")),
+		cells.some((c) => c.includes("$267357.0762 · 936K tokens")),
 		`wrong provider usage: ${cells.join(" ")}`,
 	);
-	const stopSessions = timer("sessions");
+	assert(warm ? loads === beforeProviders : loads - beforeProviders < 391);
+	const beforeSessions = loads;
+	const stopSessions = timer(warm ? "warmSessions" : "sessions");
 	buttons.get("Sessions")();
 	draw();
 	await settle();
@@ -318,15 +328,33 @@ for (let i = 0; i < 3; i++) {
 		cells.includes("Чат 0") &&
 			cells.includes("24.2K") &&
 			cells.includes("$187.998") &&
-			cells.includes("1–50 / 19999"),
+			cells.includes("1–50 / 23391"),
 	);
-	verify(i + 1);
+	assert(warm ? loads === beforeSessions : loads - beforeSessions < 391);
+	verify(Math.floor(i / 2) + 1);
 	buttons.get("Next")();
 	draw();
-	assert(cells.includes("51–100 / 19999"));
+	assert(cells.includes("51–100 / 23391"));
 	buttons.get("Providers")();
 	close();
 }
+stats(3);
+// Switch between two large periods under the same heap cap. Going back
+// must scan again because the cache holds only one large session list.
+draw();
+buttons.get("Sessions")();
+draw();
+for (const [index, value] of ["30d", "7d"].entries()) {
+	const prior = loads;
+	changePeriod({ value });
+	draw();
+	await settle();
+	draw();
+	assert(loads > prior);
+	assert(cells.includes("1–50 / 23391"));
+	verify(4 + index, 3);
+}
+close();
 current.serverId = "pending";
 const before = loads;
 let release;
@@ -348,4 +376,4 @@ assert.equal(active, 0);
 assert.equal(loads, before);
 assert.equal(overlap, 1);
 db.close();
-stats(3);
+console.log(JSON.stringify({ periodSwitchPeak: peak, overlap }));

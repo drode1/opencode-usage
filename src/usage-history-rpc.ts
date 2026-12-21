@@ -9,6 +9,8 @@ const Input = Schema.Struct({
 	/** Local midnights for the last 14 days. Omit for project session totals. */
 	days: Schema.optional(Schema.Array(Schema.Number)),
 	cursor: Schema.optional(Cursor),
+	/** Older windows reject session pages with more than 64 rows. */
+	sessionRows: Schema.optional(Schema.Number),
 });
 const Page = Schema.Struct({
 	status: Schema.Literals(["ok", "partial", "unavailable"]),

@@ -503,7 +503,7 @@ it("зарегистрированная панель читает истори�
 	expect(cells).toContain("Quota not available");
 	buttons.get("Providers")?.();
 	for (const [state, text] of [
-		["error", "Could not load OpenCode limits. Try Refresh."],
+		["error", "Could not load OpenCode limits."],
 		["empty", "No Go or Console quota data available."],
 		["signed-out", "No Go or Console quota data available."],
 	]) {
@@ -511,7 +511,7 @@ it("зарегистрированная панель читает истори�
 		cells.length = 0;
 		buttons.delete("Refresh");
 		render(view, props);
-		await Promise.resolve();
+		await new Promise((resolve) => setImmediate(resolve));
 		render(view, props);
 		expect(cells).toContain(text);
 		expect(buttons.has("Refresh")).toBe(state === "error");
@@ -787,6 +787,8 @@ function openaiAccount(
 
 function createRuneProviders(options: {
 	limits?: unknown;
+	limitsError?: boolean;
+	offset?: number;
 	quotas: Record<string, unknown>[];
 	quotaRpc?: () => Promise<unknown>;
 	quotaRetry?: () => Promise<unknown>;
@@ -795,6 +797,7 @@ function createRuneProviders(options: {
 	now?: number;
 	clock?: () => number;
 	prices?: Record<string, unknown>[];
+	priceRpc?: () => Promise<unknown>;
 	requests?: string[];
 	historyCalls?: HistoryInput[];
 	owners?: string[];
@@ -901,7 +904,12 @@ function createRuneProviders(options: {
 				if (method === "applyReset")
 					return { ok: true, json: { output: "applied" } };
 				if (method === "prices")
-					return { ok: true, json: { output: options.prices ?? [] } };
+					return (
+						options.priceRpc?.() ?? {
+							ok: true,
+							json: { output: options.prices ?? [] },
+						}
+					);
 				if (options.quotaRpc) return options.quotaRpc();
 				return { ok: true, json: { output: options.quotas } };
 			},
@@ -915,7 +923,10 @@ function createRuneProviders(options: {
 					return options.projectStats?.(url);
 				}
 				if (url.pathname === "/api/experimental/usage/limits")
-					return { status: "ready", json: { data: options.limits } };
+					return {
+						status: options.limitsError ? "error" : "ready",
+						json: { data: options.limits },
+					};
 				if (/^\/api\/(session|model)/.test(path)) {
 					options.requests?.push(path);
 					throw Error("raw history");
@@ -966,7 +977,10 @@ function createRuneProviders(options: {
 			List: () => [session],
 		},
 		Composer: { Directory: () => "/fixture" },
-		System: { Now: options.clock ?? (() => now), UtcOffset: () => 0 },
+		System: {
+			Now: options.clock ?? (() => now),
+			UtcOffset: () => options.offset ?? 0,
+		},
 		Dialog: {
 			ConfirmAsync: async () => false,
 			AlertAsync: async () => {},
@@ -1038,7 +1052,7 @@ function createRuneProviders(options: {
 	return { draw, session, close: () => closePanel?.() };
 }
 
-it("сохраняет точные итоги 20 000 сессий и 75 МиБ сообщений при лимите кучи 64 МиБ", () => {
+it("сохраняет точные итоги 23 392 сессий и 75 МиБ сообщений при лимите кучи 64 МиБ", () => {
 	const child = spawnSync(
 		process.execPath,
 		["--max-heap-size=64", "test/rune-usage-memory.mjs"],
@@ -1158,6 +1172,7 @@ it("показывает отказ Rune до отправки RPC без пов
 	expect(textValues(await draw()).join(" ")).toContain(
 		"requires server-write permission",
 	);
+	expect(textValues(await draw())).not.toContain("Refresh");
 	expect(timers).toHaveLength(0);
 });
 it("отменяет отложенный повтор при закрытии панели", async () => {
@@ -1212,6 +1227,7 @@ it("не повторяет отказ в доступе и обновляет �
 	});
 	const tree = await draw();
 	expect(textValues(tree).join(" ")).toContain("HTTP 403");
+	expect(textValues(tree)).toContain("Refresh");
 	expect(timers).toHaveLength(0);
 	walk(tree, (node) => {
 		if (
@@ -1222,6 +1238,7 @@ it("не повторяет отказ в доступе и обновляет �
 	});
 	expect(textValues(await draw()).join(" ")).not.toContain("HTTP 403");
 	expect(calls).toBe(2);
+	expect(textValues(await draw())).not.toContain("Refresh");
 });
 it("оценивает неоплаченную провайдером работу аккаунта по прайсу models.dev", async () => {
 	const { draw } = createRuneProviders({
@@ -1423,6 +1440,9 @@ it.each(["ru", "en"] as const)(
 				: "Project statistics for this period";
 		for (state of ["loading", "error", "stale", "ready"]) {
 			const cells = textValues(await draw());
+			expect(cells.includes(language === "ru" ? "Обновить" : "Refresh")).toBe(
+				state === "error",
+			);
 			expect(cells).toContain(
 				language === "ru"
 					? "Эта сессия · Всё время"
@@ -1737,7 +1757,7 @@ it("не показывает сбросы другого аккаунта пр�
 	});
 	const found = cards(await draw());
 	expect(textValues(found[0])).toContain(
-		"Reset data belongs to another account. Try Refresh.",
+		"Reset data belongs to another account.",
 	);
 	expect(textValues(found[0])).not.toContain("1 available");
 	expect(textValues(found[0])).not.toContain("Use reset");
@@ -1862,7 +1882,8 @@ it("reuses completed scans, expires them and isolates servers", async () => {
 	expect(text).toContain("$3.00 · 81");
 	expect(text).toContain("$2.00 · 17");
 	expect(text).not.toContain("$5.00");
-	pressButton(await draw(), "Refresh");
+	expect(textValues(await draw())).not.toContain("Refresh");
+	session.id = "other-session";
 	await draw();
 	expect(calls).toHaveLength(3);
 	now += 301000;
@@ -1962,50 +1983,199 @@ it.each([
 ])(
 	"estimates usage with both connections present (%s), server allocation (%s)",
 	async (both, allocated) => {
-		const row = {
-			providerID: "openai",
-			credentialID: "",
-			model: "gpt",
-			day: 13,
-			input: 100,
-			cost: 10,
-		};
+		for (const language of ["ru", "en"] as const) {
+			const row = {
+				providerID: "openai",
+				credentialID: "",
+				model: "gpt",
+				day: 13,
+				input: 100,
+				cost: 10,
+			};
+			const { draw } = createRuneProviders({
+				language,
+				quotas: [
+					openaiAccount("one", "conn-a", "a", []),
+					...(both ? [openaiAccount("two", "conn-b", "b", [])] : []),
+				],
+				history: () => ({
+					ok: true,
+					json: {
+						output: {
+							status: "ok",
+							sessions: [],
+							accounts: [
+								...(allocated
+									? [
+											{ ...row, credentialID: "conn-a", input: 70, cost: 7 },
+											{ ...row, credentialID: "conn-b", input: 30, cost: 3 },
+										]
+									: [row]
+								).map((r) => ({
+									...r,
+									estimate: { first: "conn-a", second: "conn-b", percent: 70 },
+								})),
+								{ ...row, credentialID: "conn-a", input: 10, cost: 1 },
+								{ ...row, input: 20, cost: 2 },
+							],
+						},
+					},
+				}),
+			});
+			const found = cards(await draw()).map((card) =>
+				textValues(card).join(" "),
+			);
+			expect(found[0]).toContain(both ? "$8.00 · 80" : "$1.00 · 10");
+			expect(found.at(-1)).toContain(both ? "$2.00 · 20" : "$12.00 · 120");
+			if (both) expect(found[1]).toContain("$3.00 · 30");
+			expect(found.join(" ")).not.toMatch(/estimated|оценочная|70%|30%/);
+		}
+	},
+);
+
+it.each(["Providers", "Sessions"])(
+	"retries failed continuation only after loading settles: %s",
+	async (tab) => {
+		const calls: HistoryInput[] = [];
+		let release: (() => void) | undefined;
 		const { draw } = createRuneProviders({
-			quotas: [
-				openaiAccount("one", "conn-a", "a", []),
-				...(both ? [openaiAccount("two", "conn-b", "b", [])] : []),
-			],
-			history: () => ({
+			quotas:
+				tab === "Sessions" ? [] : [openaiAccount("one", "conn-a", "a", [])],
+			historyCalls: calls,
+			history: async ({ cursor }) => {
+				if (calls.length === 2) throw Error("private");
+				if (calls.length === 3)
+					await new Promise<void>((resolve) => {
+						release = resolve;
+					});
+				return {
+					ok: true,
+					json: {
+						output: {
+							status: "partial",
+							sessions: [],
+							accounts: [],
+							cursor: cursor ? undefined : { row: 1, seq: 1 },
+						},
+					},
+				};
+			},
+		});
+		if (tab === "Sessions") pressButton(await draw(), tab);
+		const failed = await draw();
+		expect(textValues(failed).join(" ")).toContain("Partial usage.");
+		pressButton(failed, "Refresh");
+		expect(textValues(await draw())).not.toContain("Refresh");
+		expect(calls).toHaveLength(3);
+		expect(calls[2].cursor).toBeUndefined();
+		release?.();
+		const result = textValues(await draw());
+		expect(calls).toHaveLength(4);
+		expect(result.join(" ")).toContain("Partial usage.");
+		expect(result).not.toContain("Refresh");
+	},
+);
+
+it("waits for history before offering a retry for failed limits", async () => {
+	let release: ((value: unknown) => void) | undefined;
+	const { draw } = createRuneProviders({
+		quotas: [openaiAccount("one", "conn-a", "a", [])],
+		limitsError: true,
+		history: () =>
+			new Promise((resolve) => {
+				release = resolve;
+			}),
+	});
+	const pending = textValues(await draw());
+	expect(pending).toContain("Could not load OpenCode limits.");
+	expect(pending).not.toContain("Refresh");
+	release?.({
+		ok: true,
+		json: { output: { status: "ok", accounts: [], sessions: [] } },
+	});
+	expect(textValues(await draw())).toContain("Refresh");
+});
+
+it("invalidates a reopened snapshot at local midnight and on account changes", async () => {
+	const midnight = Date.UTC(2026, 11, 10, 21);
+	let now = midnight - 1000;
+	const calls: HistoryInput[] = [];
+	const quotas = [openaiAccount("one", "conn-a", "a", [])];
+	const { draw, close } = createRuneProviders({
+		quotas,
+		clock: () => now,
+		offset: 10800,
+		historyCalls: calls,
+	});
+	expect(textValues(await draw())).not.toContain("Refresh");
+	close();
+	now += 2000;
+	await draw();
+	expect(calls.map((c) => c.days?.at(-1))).toEqual([
+		midnight - 86400000,
+		midnight,
+	]);
+	expect(calls[1].to).toBe(now);
+	close();
+	quotas[0] = openaiAccount("two", "conn-a", "b", []);
+	await draw();
+	expect(calls).toHaveLength(3);
+});
+
+it("does not retry or cache a truncated account scan", async () => {
+	const calls: HistoryInput[] = [];
+	const { draw, close } = createRuneProviders({
+		quotas: [openaiAccount("one", "conn-a", "a", [])],
+		historyCalls: calls,
+		history: ({ cursor }) => {
+			const seq = (cursor?.seq ?? 0) + 1;
+			return {
 				ok: true,
 				json: {
 					output: {
 						status: "ok",
+						cursor: { row: 1, seq },
 						sessions: [],
-						accounts: [
-							...(allocated
-								? [
-										{ ...row, credentialID: "conn-a", input: 70, cost: 7 },
-										{ ...row, credentialID: "conn-b", input: 30, cost: 3 },
-									]
-								: [row]
-							).map((r) => ({
-								...r,
-								estimate: { first: "conn-a", second: "conn-b", percent: 70 },
-							})),
-							{ ...row, credentialID: "conn-a", input: 10, cost: 1 },
-							{ ...row, input: 20, cost: 2 },
-						],
+						accounts: Array.from({ length: 64 }, (_, i) => ({
+							providerID: "openai",
+							credentialID: `conn-${seq}-${i}`,
+							day: 13,
+							model: "gpt",
+							cost: 1,
+							input: 1,
+						})),
 					},
 				},
-			}),
-		});
-		const found = cards(await draw()).map((card) => textValues(card).join(" "));
-		expect(found[0]).toContain(both ? "$8.00 · 80" : "$1.00 · 10");
-		expect(found.at(-1)).toContain(both ? "$2.00 · 20" : "$12.00 · 120");
-		if (both) {
-			expect(found[1]).toContain("$3.00 · 30");
-			expect(found[0]).toContain("estimated 70%");
-			expect(found[1]).toContain("estimated 30%");
-		} else expect(found.join(" ")).not.toContain("estimated");
-	},
-);
+			};
+		},
+	});
+	const values = textValues(await draw());
+	expect(values.join(" ")).toContain("Partial usage.");
+	expect(values).not.toContain("Refresh");
+	expect(calls).toHaveLength(65);
+	close();
+	await draw();
+	expect(calls).toHaveLength(130);
+});
+
+it("retries a price RPC failure but accepts an empty catalog", async () => {
+	let requests = 0;
+	const { draw } = createRuneProviders({
+		quotas: [openaiAccount("one", "conn-aaaaaa", "a", [])],
+		priceRpc: async () => {
+			if (++requests === 1) throw Error("private");
+			return { ok: true, json: { output: [] } };
+		},
+	});
+	await draw();
+	const failed = await draw();
+	expect(textValues(failed)).toContain("Could not load model prices.");
+	expect(textValues(failed).join(" ")).not.toContain("private");
+	expect(requests).toBe(1);
+	pressButton(failed, "Refresh");
+	await draw();
+	const recovered = textValues(await draw());
+	expect(recovered).not.toContain("Refresh");
+	expect(recovered).not.toContain("Could not load model prices.");
+	expect(requests).toBe(2);
+});

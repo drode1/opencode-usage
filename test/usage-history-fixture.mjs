@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 export const now = Date.UTC(2026, 11, 18, 12);
-export const sessions = 20000;
+export const sessions = 23392;
 export const messages = 600;
 export const sequence = messages + 21;
 export const expected = sequence * 39;
