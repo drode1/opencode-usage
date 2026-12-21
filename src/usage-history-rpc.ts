@@ -27,6 +27,13 @@ const Page = Schema.Struct({
 		Schema.Struct({
 			providerID: Schema.String,
 			credentialID: Schema.String,
+			estimate: Schema.optional(
+				Schema.Struct({
+					first: Schema.String,
+					second: Schema.String,
+					percent: Schema.Number,
+				}),
+			),
 			model: Schema.String,
 			day: Schema.Number,
 			cost: Schema.optional(Schema.Number),

@@ -397,3 +397,45 @@ it("continues by sequence if the session becomes eligible for lifetime totals", 
 	expect(next.sessions[0].cost).toBe(1);
 	db.close();
 });
+
+it("scopes estimates to unassigned records in the half-open window", () => {
+	const { db, message } = fixture();
+	const rule = {
+		providerID: "openai",
+		first: "a",
+		second: "b",
+		percent: 70,
+		from: start + 2,
+		to: start + 4,
+	};
+	for (const n of [1, 2, 3, 4])
+		message("root", "assistant", start + n, {
+			...fields,
+			credentialID: undefined,
+		});
+	message("root", "assistant", start + 2, fields);
+	message("root", "assistant", start + 2, {
+		...fields,
+		model: { ...fields.model, providerID: "cursor" },
+		credentialID: undefined,
+	});
+	const page = readPage(db, anchor, { ...input, days }, signal, rule);
+	expect(page.accounts.filter((a) => a.estimate)).toEqual([
+		expect.objectContaining({
+			input: 20,
+			cost: 2,
+			credentialID: "",
+			estimate: { first: "a", second: "b", percent: 70 },
+		}),
+	]);
+	expect(page.accounts.find((a) => a.credentialID === "a")?.input).toBe(10);
+	expect(
+		page.accounts.find(
+			(a) => !a.credentialID && !a.estimate && a.providerID === "openai",
+		)?.input,
+	).toBe(20);
+	expect(
+		page.accounts.find((a) => a.providerID === "cursor")?.estimate,
+	).toBeUndefined();
+	db.close();
+});

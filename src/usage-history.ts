@@ -1,4 +1,10 @@
-import { fstatSync, readdirSync, realpathSync, statSync } from "node:fs";
+import {
+	fstatSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	statSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -22,6 +28,40 @@ function identifier(value: unknown): value is string {
 	return (
 		typeof value === "string" && value.length > 0 && value.length <= MAX_ID
 	);
+}
+
+type Estimate = NonNullable<AccountRow["estimate"]> & {
+	providerID: string;
+	from: number;
+	to: number;
+};
+
+export function loadEstimate(): Estimate | undefined {
+	const root = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share");
+	const path = join(root, "opencode", "usage-estimate.json");
+	try {
+		const stat = statSync(path);
+		if (!stat.isFile() || realpathSync(path) !== path || stat.size > 4096)
+			return;
+		const rule = JSON.parse(readFileSync(path, "utf8"));
+		const { providerID, first, second, percent, from, to } = rule;
+		if (
+			identifier(providerID) &&
+			identifier(first) &&
+			identifier(second) &&
+			first !== second &&
+			Number.isInteger(percent) &&
+			percent > 0 &&
+			percent < 100 &&
+			Number.isSafeInteger(from) &&
+			Number.isSafeInteger(to) &&
+			from >= 0 &&
+			to > from
+		)
+			return { providerID, first, second, percent, from, to };
+	} catch {
+		// No local rule: keep unassigned usage separate.
+	}
 }
 
 function valid(input: HistoryInput) {
@@ -107,7 +147,13 @@ export async function historyPage(
 			db.exec(
 				"PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA cache_size=-1024; BEGIN",
 			);
-			return readPage(db, anchor, input, signal);
+			return readPage(
+				db,
+				anchor,
+				input,
+				signal,
+				input.days ? loadEstimate() : undefined,
+			);
 		} finally {
 			db.close();
 		}
@@ -129,6 +175,7 @@ export function readPage(
 	anchor: Anchor,
 	input: HistoryInput,
 	signal: AbortSignal,
+	rule?: Estimate,
 ): HistoryPage {
 	signal.throwIfAborted();
 	const { from, to, days } = input;
@@ -337,7 +384,15 @@ export function readPage(
 			if (!sum(...parts) && !cost) continue;
 			// Empty ID is reserved for legacy spend with no account attribution.
 			const credentialID = identifier(rawCredential) ? rawCredential : "";
-			if (!credentialID) partial = true;
+			const estimate =
+				!credentialID &&
+				rule &&
+				providerID === rule.providerID &&
+				at >= rule.from &&
+				at < rule.to
+					? { first: rule.first, second: rule.second, percent: rule.percent }
+					: undefined;
+			if (!credentialID && !estimate) partial = true;
 			if (!identifier(providerID) || !identifier(model)) {
 				partial = true;
 				continue;
@@ -347,6 +402,7 @@ export function readPage(
 			const key = JSON.stringify([
 				providerID,
 				credentialID,
+				estimate,
 				model,
 				day,
 				cost === undefined ? null : cost > 0,
@@ -356,6 +412,7 @@ export function readPage(
 				group = {
 					providerID,
 					credentialID,
+					...(estimate ? { estimate } : {}),
 					model,
 					day,
 				};

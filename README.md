@@ -11,6 +11,8 @@ A usage plugin for OpenCode: the **My usage** window in Rune Desktop and a serve
 
 Subscription usage without an account ID appears separately under its provider. Within a session the panel caches up to four completed scans (4096 aggregate rows total) for five minutes. Use **Refresh** to fetch fresh data. The cache never stores message bodies.
 
+For an optional estimate, place `usage-estimate.json` beside `opencode.db` with `providerID`, `first` and `second` (connection IDs), `percent` (1–99 for the first account), `from` (inclusive) and `to` (exclusive) in Unix milliseconds. Only unassigned usage in this window is split, and only when both subscriptions are visible. Estimates are labeled. Remove the file and refresh to revert; the database stays unchanged.
+
 ## Contents
 
 - `plugins/usage-insights`: native Rune Desktop plugin.

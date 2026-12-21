@@ -1,4 +1,5 @@
 {
+	"Includes an estimated {{n}}% share of unattributed usage.": "Включена оценочная доля расхода без привязки: {{n}}%.",
 	"panelDescription": "Расходы, активность и лимиты провайдеров",
 	"Unattributed": "Без привязки к аккаунту",
 	"Providers": "Провайдеры",

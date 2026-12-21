@@ -47,6 +47,7 @@ async function loadHistory(server, scope, input, entry, active, redraw) {
 					? JSON.stringify([
 							row.providerID,
 							row.credentialID,
+							row.estimate,
 							row.model,
 							row.day,
 							row.cost === undefined ? null : row.cost > 0,
@@ -567,21 +568,43 @@ module.exports = plugin.defineWindow((ctx) => {
 				if (entry.status === UNAVAILABLE || entry.status === PARTIAL)
 					failed = true;
 				const month = new Map();
+				const estimates = new Map();
 				const daily = days.map(() => new Map());
 				for (const row of entry.rows) {
-					const id = JSON.stringify([row.providerID, row.credentialID]);
 					const model = `${row.providerID}/${row.model}`;
-					const t = {
-						input: row.input ?? 0,
-						output: row.output ?? 0,
-						reasoning: 0,
-						cache: { read: row.read ?? 0, write: row.write ?? 0 },
-					};
-					addUsage(month, id, t, row.cost, model);
-					if (daily[row.day]) addUsage(daily[row.day], id, t, row.cost, model);
+					const split = row.credentialID ? undefined : row.estimate;
+					const targets = split ? [split.first, split.second] : undefined;
+					const matched = targets?.every((target) =>
+						accounts.some(
+							(a) =>
+								a.providerID === row.providerID && a.connectionId === target,
+						),
+					);
+					const allocations = matched
+						? [
+								[split.first, split.percent],
+								[split.second, 100 - split.percent],
+							]
+						: [[row.credentialID, 100]];
+					for (const [connection, percent] of allocations) {
+						const id = JSON.stringify([row.providerID, connection]);
+						const scale = (v) =>
+							matched ? ((v ?? 0) * percent) / 100 : (v ?? 0);
+						const t = {
+							input: scale(row.input),
+							output: scale(row.output),
+							reasoning: 0,
+							cache: { read: scale(row.read), write: scale(row.write) },
+						};
+						const cost = row.cost === undefined ? undefined : scale(row.cost);
+						addUsage(month, id, t, cost, model);
+						if (daily[row.day]) addUsage(daily[row.day], id, t, cost, model);
+						if (matched) estimates.set(id, percent);
+					}
 				}
 				return {
 					days: daily,
+					estimates,
 					month,
 					status: entry.status,
 					complete: entry.complete,
@@ -782,6 +805,18 @@ module.exports = plugin.defineWindow((ctx) => {
 					account.connectionId && attributed ? attributed.status : UNAVAILABLE;
 				if (status)
 					rows.push(ui.text(tr(status), { size: 12, color: "text-weak" }));
+				const percent = attributed?.estimates.get(
+					JSON.stringify([account.providerID, account.connectionId]),
+				);
+				if (percent)
+					rows.push(
+						ui.text(
+							tr("Includes an estimated {{n}}% share of unattributed usage.", {
+								n: percent,
+							}),
+							{ size: 12, color: "text-weak", wrap: true },
+						),
+					);
 				if (account.providerID !== "openai") return rows;
 				const bound = boundCredits(account);
 				if (bound.mismatch) {

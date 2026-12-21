@@ -1953,3 +1953,48 @@ it("shows two OpenCode connections when the active workspace has no limits and a
 		]);
 	}
 });
+
+it.each([true, false])(
+	"estimates usage only with both connections present (%s)",
+	async (both) => {
+		const row = {
+			providerID: "openai",
+			credentialID: "",
+			model: "gpt",
+			day: 13,
+			input: 100,
+			cost: 10,
+		};
+		const { draw } = createRuneProviders({
+			quotas: [
+				openaiAccount("one", "conn-a", "a", []),
+				...(both ? [openaiAccount("two", "conn-b", "b", [])] : []),
+			],
+			history: () => ({
+				ok: true,
+				json: {
+					output: {
+						status: "ok",
+						sessions: [],
+						accounts: [
+							{
+								...row,
+								estimate: { first: "conn-a", second: "conn-b", percent: 70 },
+							},
+							{ ...row, credentialID: "conn-a", input: 10, cost: 1 },
+							{ ...row, input: 20, cost: 2 },
+						],
+					},
+				},
+			}),
+		});
+		const found = cards(await draw()).map((card) => textValues(card).join(" "));
+		expect(found[0]).toContain(both ? "$8.00 · 80" : "$1.00 · 10");
+		expect(found.at(-1)).toContain(both ? "$2.00 · 20" : "$12.00 · 120");
+		if (both) {
+			expect(found[1]).toContain("$3.00 · 30");
+			expect(found[0]).toContain("estimated 70%");
+			expect(found[1]).toContain("estimated 30%");
+		} else expect(found.join(" ")).not.toContain("estimated");
+	},
+);
