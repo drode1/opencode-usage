@@ -7,7 +7,7 @@
 
 > **Disclaimer.** This is an independent plugin. It is not affiliated with, endorsed by or maintained by the OpenCode project or Anomaly.
 
-A usage plugin for OpenCode: the **My usage** window in Rune Desktop and a server RPC with subscription quotas for Cursor, Codex and Claude. Release tags `vX.Y.Z` point to a commit with the built `dist/` (`usage.wasm`).
+A usage plugin for OpenCode: the **My usage** window in Rune Desktop and a server RPC with subscription quotas for Cursor, Codex, Claude and OpenCode. Go and Console limits are read per connection without changing the active workspace. Release tags `vX.Y.Z` point to a commit with the built `dist/` (`usage.wasm`).
 
 Subscription usage without an account ID appears separately under its provider. Within a session the panel caches up to four completed scans (4096 aggregate rows total) for five minutes. Use **Refresh** to fetch fresh data. The cache never stores message bodies.
 

@@ -581,3 +581,75 @@ describe("OpenCode subscription quotas", () => {
 		);
 	});
 });
+
+it("reads Go for key and OAuth independently without switching connections or leaking tokens", async () => {
+	const connections = ["key", "oauth", "custom"].map((id) => ({
+		id,
+		method: id === "key" ? "key" : "oauth",
+		type: "credential",
+		label: "same",
+	}));
+	const integration = {
+		list: async () => ({ data: [{ id: "opencode", connections }] }),
+		connection: {
+			resolve: async ({ id }: { id: string }) =>
+				id === "key"
+					? { type: "key", key: "example-key" }
+					: {
+							type: "oauth",
+							access: `example-${id}`,
+							expires: Date.now() + 60000,
+							metadata: {
+								orgID: "workspace",
+								server:
+									id === "custom"
+										? "https://other.invalid"
+										: "https://opencode.ai/console",
+							},
+						},
+		},
+	} as unknown as Parameters<typeof loadSubscriptionQuotas>[0];
+	const api = vi
+		.spyOn(globalThis, "fetch")
+		.mockImplementation(async (url, init) => {
+			const headers = new Headers(init?.headers);
+			const oauth = headers.get("authorization") === "Bearer example-oauth";
+			if (String(url).endsWith("current-budgets"))
+				return oauth
+					? Response.json([{ limitDollars: 20, spentDollars: 5 }])
+					: new Response(null, { status: 403 });
+			return Response.json({
+				usage: {
+					weekly: {
+						percent: oauth ? 42 : 11,
+						resetsAt: "2026-12-22T00:00:00Z",
+					},
+				},
+			});
+		});
+	const result = await loadSubscriptionQuotas(
+		integration,
+		new AbortController().signal,
+	);
+	expect(
+		result.map((q) => [q.providerID, q.connectionId, q.rows[0].usedPercent]),
+	).toEqual([
+		["opencode-go", "key", 11],
+		["opencode-go", "oauth", 42],
+		["opencode", "oauth", 25],
+	]);
+	expect(api).toHaveBeenCalledTimes(4);
+	for (const [url, init] of api.mock.calls) {
+		expect(init?.redirect).toBe("error");
+		const headers = new Headers(init?.headers);
+		const name = String(url).endsWith("current-budgets")
+			? "x-org-id"
+			: "x-opencode-org-id";
+		expect(headers.get(name)).toBe(
+			headers.get("authorization") === "Bearer example-oauth"
+				? "workspace"
+				: null,
+		);
+	}
+	expect(JSON.stringify(result)).not.toContain("example-");
+});

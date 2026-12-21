@@ -12,7 +12,13 @@ const QuotaRow = Schema.Struct({
 });
 
 const SubscriptionQuota = Schema.Struct({
-	providerID: Schema.Literals(["cursor", "openai", "anthropic"]),
+	providerID: Schema.Literals([
+		"cursor",
+		"openai",
+		"anthropic",
+		"opencode",
+		"opencode-go",
+	]),
 	account: Schema.String,
 	/**
 	 * Stable identity of the credential connection. Optional so a newer window

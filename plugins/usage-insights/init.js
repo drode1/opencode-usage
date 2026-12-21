@@ -659,7 +659,9 @@ module.exports = plugin.defineWindow((ctx) => {
 			function resetLabel(at) {
 				return at && at > now ? localTimestamp(at) : tr("Not started");
 			}
-			if (limits?.go) {
+			const hasGo = accounts.some((a) => a.providerID === "opencode-go");
+			const hasConsole = accounts.some((a) => a.providerID === "opencode");
+			if (!hasGo && limits?.go) {
 				const bars = [
 					["rolling", "5-hour limit"],
 					["weekly", "Weekly limit"],
@@ -685,7 +687,11 @@ module.exports = plugin.defineWindow((ctx) => {
 					),
 				);
 			}
-			if (Array.isArray(limits?.budgets) && limits.budgets.length) {
+			if (
+				!hasConsole &&
+				Array.isArray(limits?.budgets) &&
+				limits.budgets.length
+			) {
 				const bars = [];
 				for (const [index, budget] of limits.budgets.entries()) {
 					const models = (budget.models ?? []).filter((model) =>
@@ -728,6 +734,8 @@ module.exports = plugin.defineWindow((ctx) => {
 				);
 			} else if (!subs?.rows) loading(tr("Loading subscription quotas…"));
 			function quotaTitle(account) {
+				if (account.providerID === "opencode-go") return "OpenCode Go";
+				if (account.providerID === "opencode") return "OpenCode Console";
 				if (account.providerID === "openai") return "OpenAI (Codex)";
 				return account.providerID === "anthropic" ? "Anthropic" : "Cursor";
 			}
@@ -988,9 +996,12 @@ module.exports = plugin.defineWindow((ctx) => {
 				loading(tr("Loading quotas…"));
 			nodes.push(...cardRows(providerCards, width));
 			requestListPrices(owner, directory, [...missingPrices]);
-			if (limitsResource?.status === "error")
+			if (!hasGo && !hasConsole && limitsResource?.status === "error")
 				failure("Could not load OpenCode limits. Try Refresh.");
 			if (
+				!hasGo &&
+				!hasConsole &&
+				(subs?.rows || subs?.error) &&
 				limitsResource?.status === "ready" &&
 				(limitsResource.json?.data === null ||
 					(!limits?.go && !limits?.budgets?.length))

@@ -511,6 +511,8 @@ it("зарегистрированная панель читает истори�
 		cells.length = 0;
 		buttons.delete("Refresh");
 		render(view, props);
+		await Promise.resolve();
+		render(view, props);
 		expect(cells).toContain(text);
 		expect(buttons.has("Refresh")).toBe(state === "error");
 		if (state === "error") {
@@ -784,6 +786,7 @@ function openaiAccount(
 }
 
 function createRuneProviders(options: {
+	limits?: unknown;
 	quotas: Record<string, unknown>[];
 	quotaRpc?: () => Promise<unknown>;
 	quotaRetry?: () => Promise<unknown>;
@@ -912,7 +915,7 @@ function createRuneProviders(options: {
 					return options.projectStats?.(url);
 				}
 				if (url.pathname === "/api/experimental/usage/limits")
-					return { status: "ready", json: { data: {} } };
+					return { status: "ready", json: { data: options.limits } };
 				if (/^\/api\/(session|model)/.test(path)) {
 					options.requests?.push(path);
 					throw Error("raw history");
@@ -1903,4 +1906,50 @@ it("retries a failed scan on a later render without caching the failure", async 
 	now += 16000;
 	expect(textValues(await draw())).toContain("Recovered");
 	expect(calls).toHaveLength(2);
+});
+
+it("shows two OpenCode connections when the active workspace has no limits and avoids duplicate cards", async () => {
+	for (const limits of [
+		null,
+		{ go: { weekly: { percent: 42 } }, budgets: [{ limit: 20, spent: 5 }] },
+	]) {
+		const { draw } = createRuneProviders({
+			limits,
+			quotas: [
+				{
+					providerID: "opencode-go",
+					account: "same",
+					connectionId: "conn-111111",
+					rows: [quotaRow("Weekly limit", 11, 0)],
+				},
+				{
+					providerID: "opencode-go",
+					account: "same",
+					connectionId: "conn-222222",
+					rows: [quotaRow("Weekly limit", 42, 0)],
+				},
+				{
+					providerID: "opencode",
+					account: "same",
+					connectionId: "conn-222222",
+					rows: [quotaRow("Budget 1", 25, 0)],
+				},
+			],
+		});
+		const panel = await draw();
+		expect(textValues(panel)).not.toContain(
+			"No Go or Console quota data available.",
+		);
+		const found = cards(panel);
+		expect(found.map(firstText)).toEqual([
+			"OpenCode Go · same · Account #111111",
+			"OpenCode Go · same · Account #222222",
+			"OpenCode Console · same",
+		]);
+		expect(found.flatMap(bars)).toEqual([
+			"Weekly limit · 11% used",
+			"Weekly limit · 42% used",
+			"Budget 1 · 25% used",
+		]);
+	}
 });

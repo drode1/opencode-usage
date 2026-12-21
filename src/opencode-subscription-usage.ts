@@ -479,50 +479,176 @@ async function claudeQuotas(
 	return { rows: parseClaudeQuotas(payload) };
 }
 
+async function openCodeQuotas(
+	integration: Plugin.Context["integration"],
+	data: Awaited<ReturnType<Plugin.Context["integration"]["list"]>>["data"],
+	signal: AbortSignal,
+) {
+	const rows = await Promise.all(
+		data.flatMap(({ id, connections }) => {
+			if (id !== "opencode" && id !== "opencode-go") return [];
+			return connections.map(async (connection) => {
+				if (
+					connection.type !== "credential" ||
+					connection.status?.status === "needs_auth" ||
+					!["key", "oauth"].includes(connection.method)
+				)
+					return [];
+				const credential = await integration.connection
+					.resolve(connection)
+					.catch(() => undefined);
+				signal.throwIfAborted();
+				if (!credential || credential.type === "external") return [];
+				const origin = credential.metadata?.server;
+				// Do not forward a custom Console's credentials to the public service.
+				if (
+					origin !== undefined &&
+					(typeof origin !== "string" ||
+						!/^https:\/\/(?:opencode\.ai\/console|console\.opencode\.ai)\/?$/.test(
+							origin,
+						))
+				)
+					return [];
+				const org = credential.metadata?.orgID;
+				if (
+					credential.type === "oauth" &&
+					(!org || credential.expires <= Date.now())
+				)
+					return [];
+				const token =
+					credential.type === "oauth" ? credential.access : credential.key;
+				if (!token) return [];
+				const read = async (go: boolean) => {
+					const headers: Record<string, string> = {
+						Authorization: `Bearer ${token}`,
+						Accept: "application/json",
+					};
+					if (typeof org === "string" && org)
+						headers[go ? "x-opencode-org-id" : "x-org-id"] = org;
+					try {
+						const response = await fetch(
+							go
+								? "https://opencode.ai/zen/go/v1/usage"
+								: "https://opencode.ai/console/api/policies/current-budgets",
+							{
+								headers,
+								redirect: "error",
+								signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+							},
+						);
+						if (response.ok) return await response.json();
+					} catch {
+						signal.throwIfAborted();
+					}
+				};
+				const [go, budgets] = await Promise.all([
+					read(true),
+					id === "opencode" ? read(false) : undefined,
+				]);
+				const usage = record(record(go).usage);
+				const meters = [
+					["rolling", "5h", "5-hour limit"],
+					["weekly", "7d", "Weekly limit"],
+					["monthly", "month", "Monthly limit"],
+				].flatMap(([key, window, label]) => {
+					const meter = record(usage[key]);
+					return percentage(
+						label,
+						window,
+						meter.status === "rate-limited" ? 100 : meter.percent,
+						timestamp(meter.resetsAt),
+					);
+				});
+				const policies: QuotaRow[] = [];
+				if (Array.isArray(budgets))
+					for (const [index, item] of budgets.entries()) {
+						const budget = record(item);
+						const limit = number(budget.limitDollars);
+						if (!limit) continue;
+						const models = Array.isArray(budget.models)
+							? budget.models
+									.map(record)
+									.filter((m) => number(m.spentDollars) !== undefined)
+							: [];
+						for (const entry of budget.per === "model" && models.length
+							? models
+							: [budget]) {
+							const spent = number(entry.spentDollars);
+							if (spent === undefined) continue;
+							const suffix =
+								typeof entry.name === "string" ? ` · ${entry.name}` : "";
+							policies.push(
+								...percentage(
+									`Budget ${index + 1}${suffix}`,
+									"budget",
+									(100 * spent) / limit,
+									timestamp(budget.resetsAt),
+								),
+							);
+						}
+					}
+				const accounts: SubscriptionQuota[] = [];
+				const common = {
+					account: connection.label,
+					connectionId: connection.id,
+				};
+				if (meters.length)
+					accounts.push({ ...common, providerID: "opencode-go", rows: meters });
+				if (policies.length)
+					accounts.push({ ...common, providerID: "opencode", rows: policies });
+				return accounts;
+			});
+		}),
+	);
+	return rows.flat();
+}
 export async function loadSubscriptionQuotas(
 	integration: Plugin.Context["integration"],
 	signal: AbortSignal,
 ): Promise<SubscriptionQuota[]> {
 	const { data } = await integration.list(undefined, { signal });
-	const quotas = await Promise.all(
-		data.flatMap(({ id, connections }) => {
-			if (id !== "cursor" && id !== "openai" && id !== "anthropic") return [];
-			return connections.map(
-				async (connection): Promise<SubscriptionQuota | undefined> => {
-					if (
-						connection.type !== "credential" ||
-						connection.method !== "oauth" ||
-						connection.status?.status === "needs_auth"
-					)
-						return;
-					const credential = await integration.connection
-						.resolve(connection)
-						.catch(() => undefined);
-					signal.throwIfAborted();
-					if (
-						credential?.type !== "oauth" ||
-						!credential.access ||
-						credential.expires <= Date.now()
-					)
-						return;
-					const quota =
-						id === "cursor"
-							? { rows: await cursorQuotas(credential.access, signal) }
-							: id === "anthropic"
-								? await claudeQuotas(credential.access, signal)
-								: await codexQuotas(credential.access, connection.id, signal);
-					if (!quota.rows.length && !quota.resetCredits) return;
-					// The label is display text and may repeat. Quotas travel with the
-					// credential connection id and, for Codex, the account id from its token.
-					return {
-						providerID: id,
-						account: connection.label,
-						connectionId: connection.id,
-						...quota,
-					};
-				},
-			);
-		}),
-	);
-	return quotas.filter((quota) => quota !== undefined);
+	const [openCode, quotas] = await Promise.all([
+		openCodeQuotas(integration, data, signal),
+		Promise.all(
+			data.flatMap(({ id, connections }) => {
+				if (id !== "cursor" && id !== "openai" && id !== "anthropic") return [];
+				return connections.map(
+					async (connection): Promise<SubscriptionQuota | undefined> => {
+						if (
+							connection.type !== "credential" ||
+							connection.method !== "oauth" ||
+							connection.status?.status === "needs_auth"
+						)
+							return;
+						const credential = await integration.connection
+							.resolve(connection)
+							.catch(() => undefined);
+						signal.throwIfAborted();
+						if (
+							credential?.type !== "oauth" ||
+							!credential.access ||
+							credential.expires <= Date.now()
+						)
+							return;
+						const quota =
+							id === "cursor"
+								? { rows: await cursorQuotas(credential.access, signal) }
+								: id === "anthropic"
+									? await claudeQuotas(credential.access, signal)
+									: await codexQuotas(credential.access, connection.id, signal);
+						if (!quota.rows.length && !quota.resetCredits) return;
+						// The label is display text and may repeat. Quotas travel with the
+						// credential connection id and, for Codex, the account id from its token.
+						return {
+							providerID: id,
+							account: connection.label,
+							connectionId: connection.id,
+							...quota,
+						};
+					},
+				);
+			}),
+		),
+	]);
+	return [...quotas.filter((quota) => quota !== undefined), ...openCode];
 }
