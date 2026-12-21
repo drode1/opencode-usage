@@ -572,24 +572,27 @@ module.exports = plugin.defineWindow((ctx) => {
 				const daily = days.map(() => new Map());
 				for (const row of entry.rows) {
 					const model = `${row.providerID}/${row.model}`;
-					const split = row.credentialID ? undefined : row.estimate;
-					const targets = split ? [split.first, split.second] : undefined;
-					const matched = targets?.every((target) =>
-						accounts.some(
-							(a) =>
-								a.providerID === row.providerID && a.connectionId === target,
-						),
-					);
-					const allocations = matched
-						? [
-								[split.first, split.percent],
-								[split.second, 100 - split.percent],
-							]
-						: [[row.credentialID, 100]];
+					const split = row.estimate;
+					const matched =
+						split &&
+						[split.first, split.second].every((target) =>
+							accounts.some(
+								(a) =>
+									a.providerID === row.providerID && a.connectionId === target,
+							),
+						);
+					// Only legacy servers send a single unallocated row with a rule.
+					const allocations =
+						matched && !row.credentialID
+							? [
+									[split.first, split.percent],
+									[split.second, 100 - split.percent],
+								]
+							: [[split && !matched ? "" : row.credentialID, 100]];
 					for (const [connection, percent] of allocations) {
 						const id = JSON.stringify([row.providerID, connection]);
 						const scale = (v) =>
-							matched ? ((v ?? 0) * percent) / 100 : (v ?? 0);
+							percent === 100 ? (v ?? 0) : ((v ?? 0) * percent) / 100;
 						const t = {
 							input: scale(row.input),
 							output: scale(row.output),
@@ -599,7 +602,13 @@ module.exports = plugin.defineWindow((ctx) => {
 						const cost = row.cost === undefined ? undefined : scale(row.cost);
 						addUsage(month, id, t, cost, model);
 						if (daily[row.day]) addUsage(daily[row.day], id, t, cost, model);
-						if (matched) estimates.set(id, percent);
+						if (matched)
+							estimates.set(
+								id,
+								connection === split.first
+									? split.percent
+									: 100 - split.percent,
+							);
 					}
 				}
 				return {

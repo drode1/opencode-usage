@@ -1954,9 +1954,14 @@ it("shows two OpenCode connections when the active workspace has no limits and a
 	}
 });
 
-it.each([true, false])(
-	"estimates usage only with both connections present (%s)",
-	async (both) => {
+it.each([
+	[true, true],
+	[true, false],
+	[false, true],
+	[false, false],
+])(
+	"estimates usage with both connections present (%s), server allocation (%s)",
+	async (both, allocated) => {
 		const row = {
 			providerID: "openai",
 			credentialID: "",
@@ -1977,10 +1982,16 @@ it.each([true, false])(
 						status: "ok",
 						sessions: [],
 						accounts: [
-							{
-								...row,
+							...(allocated
+								? [
+										{ ...row, credentialID: "conn-a", input: 70, cost: 7 },
+										{ ...row, credentialID: "conn-b", input: 30, cost: 3 },
+									]
+								: [row]
+							).map((r) => ({
+								...r,
 								estimate: { first: "conn-a", second: "conn-b", percent: 70 },
-							},
+							})),
 							{ ...row, credentialID: "conn-a", input: 10, cost: 1 },
 							{ ...row, input: 20, cost: 2 },
 						],

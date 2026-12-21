@@ -422,13 +422,25 @@ it("scopes estimates to unassigned records in the half-open window", () => {
 	const page = readPage(db, anchor, { ...input, days }, signal, rule);
 	expect(page.accounts.filter((a) => a.estimate)).toEqual([
 		expect.objectContaining({
-			input: 20,
-			cost: 2,
-			credentialID: "",
+			input: 14,
+			cost: 1.4,
+			credentialID: "a",
+			estimate: { first: "a", second: "b", percent: 70 },
+		}),
+		expect.objectContaining({
+			input: 6,
+			credentialID: "b",
 			estimate: { first: "a", second: "b", percent: 70 },
 		}),
 	]);
-	expect(page.accounts.find((a) => a.credentialID === "a")?.input).toBe(10);
+	expect(
+		page.accounts.find((a) => a.credentialID === "a" && !a.estimate)?.input,
+	).toBe(10);
+	expect(
+		page.accounts
+			.filter((a) => a.estimate)
+			.reduce((s, a) => s + (a.cost ?? 0), 0),
+	).toBe(2);
 	expect(
 		page.accounts.find(
 			(a) => !a.credentialID && !a.estimate && a.providerID === "openai",
@@ -437,5 +449,41 @@ it("scopes estimates to unassigned records in the half-open window", () => {
 	expect(
 		page.accounts.find((a) => a.providerID === "cursor")?.estimate,
 	).toBeUndefined();
+	db.close();
+});
+
+it("paginates estimated pairs atomically and preserves all usage", () => {
+	const { db, message } = fixture();
+	const rule = {
+		providerID: "openai",
+		first: "a",
+		second: "b",
+		percent: 70,
+		from: start,
+		to: now,
+	};
+	for (let i = 0; i < 70; i++)
+		message("root", "assistant", start + 1, {
+			...fields,
+			credentialID: undefined,
+			model: { ...fields.model, id: `m${i}` },
+		});
+	let cursor: HistoryInput["cursor"];
+	const sums = new Map<string, number>();
+	do {
+		const page = readPage(db, anchor, { ...input, days, cursor }, signal, rule);
+		expect(page.accounts.length).toBeLessThanOrEqual(64);
+		expect(page.accounts.length % 2).toBe(0);
+		for (const row of page.accounts)
+			sums.set(
+				row.credentialID,
+				(sums.get(row.credentialID) ?? 0) + (row.input ?? 0),
+			);
+		cursor = page.cursor;
+	} while (cursor);
+	expect([...sums]).toEqual([
+		["a", 490],
+		["b", 210],
+	]);
 	db.close();
 });

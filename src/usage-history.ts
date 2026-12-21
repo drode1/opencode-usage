@@ -170,6 +170,23 @@ const fields = `json_extract(data, '$.time.completed', '$.status',
 	'$.tokens.input', '$.tokens.output', '$.tokens.reasoning',
 	'$.tokens.cache.read', '$.tokens.cache.write')`;
 
+// Send ordinary account rows even to windows opened before estimates existed.
+// Keep the rule on both shares so newer panels can label them without rescaling.
+function allocate(row: AccountRow): AccountRow[] {
+	const { estimate } = row;
+	if (!estimate) return [row];
+	const first = { ...row, credentialID: estimate.first };
+	const second = { ...row, credentialID: estimate.second };
+	for (const key of ["input", "output", "read", "write", "cost"] as const) {
+		const value = row[key];
+		if (value === undefined) continue;
+		const share = (value * estimate.percent) / 100;
+		first[key] = share;
+		second[key] = value - share;
+	}
+	return [first, second];
+}
+
 export function readPage(
 	db: DatabaseSync,
 	anchor: Anchor,
@@ -239,14 +256,18 @@ export function readPage(
 		return {
 			status: partial ? "partial" : "ok",
 			sessions: [...totals.values()],
-			accounts: [...groups.values()],
+			accounts: [...groups.values()].flatMap(allocate),
 			...(more ? { cursor: { row, seq } } : {}),
 		};
 	}
 	// Reserve room for the envelope and for numeric sums growing within a row.
+	let replyRows = 0;
 	function fits(value: SessionRow | AccountRow) {
-		replyBytes += Buffer.byteLength(JSON.stringify(value)) + 256;
-		return totals.size + groups.size < MAX_ROWS && replyBytes < MAX_REPLY - 512;
+		const rows = "credentialID" in value ? allocate(value) : [value];
+		replyRows += rows.length;
+		for (const item of rows)
+			replyBytes += Buffer.byteLength(JSON.stringify(item)) + 256;
+		return replyRows <= MAX_ROWS && replyBytes < MAX_REPLY - 512;
 	}
 	const page = sessions.all(row, ...(days ? [] : [project]));
 	for (const session of page) {
