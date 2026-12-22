@@ -14,7 +14,10 @@ import type { HistoryInput, HistoryPage } from "./usage-history-rpc.js";
 const MAX_RECORD = 2 * 1024 * 1024;
 const MAX_BYTES = 4 * 1024 * 1024;
 const MAX_SESSIONS = 256;
-const MAX_MESSAGES = 256;
+// Messages read per page. Each page costs a connection, the storage check, prepared statements and an RPC
+// round trip; 256 made a 30-day Activity scan of 36k messages take 142 pages. The byte budget (MAX_BYTES)
+// and the row limits still bound a page; only usage rows of assistant messages are read in full.
+export const MAX_MESSAGES = 1024;
 const MAX_ROWS = 64;
 const SESSION_ROWS = 160;
 const MAX_ID = 128;

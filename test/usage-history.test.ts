@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import type { Plugin } from "@opencode/plugin";
 import { expect, it } from "vitest";
-import { historyPage, readPage } from "../src/usage-history.js";
+import { historyPage, MAX_MESSAGES, readPage } from "../src/usage-history.js";
 import type { HistoryInput, HistoryPage } from "../src/usage-history-rpc.js";
 
 const now = Date.UTC(2026, 11, 18, 12);
@@ -154,7 +154,8 @@ it.each([true, false])(
 		const compaction = { ...fields, status: "completed" };
 		message("stale", "compaction", start + 1, compaction);
 		message("boundary", "assistant", now - 2, fields);
-		for (let i = 0; i < 256; i++) message("boundary", "user", now - 2, {});
+		for (let i = 0; i < MAX_MESSAGES; i++)
+			message("boundary", "user", now - 2, {});
 		message("boundary", "compaction", now + 1, compaction);
 		const pages = scan();
 		expect(pages.length).toBeGreaterThan(1);
@@ -322,22 +323,23 @@ it("resumes at byte, row and message limits, skips oversized and corrupt data an
 			...fields,
 			content: "x".repeat(size),
 		});
-	for (let i = 0; i < 513; i++)
+	const many = 2 * MAX_MESSAGES + 1; // spans two message-limit pages
+	for (let i = 0; i < many; i++)
 		message("root", "assistant", now - 1, {
 			...fields,
 			credentialID: `test-${i}`,
 		});
 	db.exec(
-		"INSERT INTO session_message VALUES ('root',600,'assistant',1,'invalid')",
+		`INSERT INTO session_message VALUES ('root',${many + 100},'assistant',1,'invalid')`,
 	);
 	const pages = scan();
 	expect(pages.length).toBeGreaterThan(3);
 	expect(pages.some((p) => p.status === "partial")).toBe(true);
 	expect(
 		pages.flatMap((p) => p.sessions).reduce((n, s) => n + (s.cost ?? 0), 0),
-	).toBe(516);
+	).toBe(3 + many);
 	const rows = scan({ ...input, days }).flatMap((p) => p.accounts);
-	expect(rows.reduce((n, r) => n + (r.cost ?? 0), 0)).toBe(516);
+	expect(rows.reduce((n, r) => n + (r.cost ?? 0), 0)).toBe(3 + many);
 	const stop = new AbortController();
 	stop.abort();
 	expect(() => readPage(db, anchor, input, stop.signal)).toThrow();
@@ -385,11 +387,11 @@ it("rejects wrong context, unsupported versions and invalid ranges without expos
 it("continues by sequence if the session becomes eligible for lifetime totals", () => {
 	const { db, session, message } = fixture();
 	session("moving", start, now, 777);
-	for (let i = 0; i < 257; i++)
+	for (let i = 0; i <= MAX_MESSAGES; i++)
 		message("moving", "assistant", start + 1, fields);
 	const first = readPage(db, anchor, input, signal);
-	expect(first.sessions[0].cost).toBe(256);
-	expect(first.cursor?.seq).toBe(255);
+	expect(first.sessions[0].cost).toBe(MAX_MESSAGES);
+	expect(first.cursor?.seq).toBe(MAX_MESSAGES - 1);
 	db.prepare("UPDATE session_v2 SET time_updated=? WHERE id='moving'").run(
 		start + 2,
 	);
@@ -498,5 +500,21 @@ it("requires opt-in for larger session replies and preserves the cursor", () => 
 	expect(wide.flatMap((page) => page.sessions)).toEqual(
 		legacy.flatMap((page) => page.sessions),
 	);
+	db.close();
+});
+
+it("an Activity scan reads up to MAX_MESSAGES messages per page, not 256", () => {
+	// Every page costs a connection, the storage check and an RPC round trip in the panel.
+	expect(MAX_MESSAGES).toBeGreaterThanOrEqual(1024);
+	const { db, session, message, scan } = fixture();
+	session("long", start + 1, now - 1, 1);
+	for (let i = 0; i < 2000; i++)
+		message("long", i % 2 ? "assistant" : "user", now - 1, i % 2 ? fields : {});
+	const pages = scan({ ...input, days });
+	expect(pages.every((p) => p.status === "ok")).toBe(true);
+	expect(pages.length).toBeLessThanOrEqual(3);
+	expect(
+		pages.flatMap((p) => p.accounts).reduce((sum, r) => sum + (r.cost ?? 0), 0),
+	).toBe(1000);
 	db.close();
 });
