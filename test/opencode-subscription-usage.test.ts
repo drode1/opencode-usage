@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	applyReset,
 	loadSubscriptionQuotas,
+	parseClaudeSavedResets,
+	parseClaudeSessionReset,
 	parseCodexQuotas,
 	parseCursorQuotas,
 } from "../src/opencode-subscription-usage.js";
@@ -290,6 +292,7 @@ describe("OpenCode subscription quotas", () => {
 				connectionId: "connection",
 				accountId: "account",
 				rows: [],
+				resetSupported: true,
 				resetCredits: {
 					...expected,
 					connectionId: "connection",
@@ -534,12 +537,14 @@ describe("OpenCode subscription quotas", () => {
 				}),
 			},
 		} as unknown as Parameters<typeof loadSubscriptionQuotas>[0];
-		const fetcher = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+		const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
 			Response.json({
 				five_hour: { utilization: 12.5, resets_at: "2026-12-01T05:00:00Z" },
 				seven_day: { utilization: 40, resets_at: "2026-12-05T00:00:00Z" },
 				seven_day_opus: null,
 				seven_day_sonnet: { utilization: 3, resets_at: null },
+				cedar_ember: null,
+				juniper_tide: null,
 			}),
 		);
 
@@ -550,6 +555,13 @@ describe("OpenCode subscription quotas", () => {
 				providerID: "anthropic",
 				account: "claude@example.com",
 				connectionId: "claude",
+				resetSupported: true,
+				resetCredits: {
+					availableCount: 0,
+					entries: [],
+					connectionId: "claude",
+					accountId: "",
+				},
 				rows: [
 					{
 						label: "5-hour limit",
@@ -578,8 +590,11 @@ describe("OpenCode subscription quotas", () => {
 				],
 			},
 		]);
-		const [url, init] = fetcher.mock.calls[0] ?? [];
-		expect(url).toBe("https://api.anthropic.com/api/oauth/usage");
+		expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+			"https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1",
+			"https://api.anthropic.com/api/oauth/usage?at_wall=1&skip_spend=1",
+		]);
+		const [, init] = fetcher.mock.calls[0] ?? [];
 		expect(new Headers(init?.headers).get("authorization")).toBe(
 			"Bearer claude-token",
 		);
@@ -659,4 +674,245 @@ it("reads Go for key and OAuth independently without switching connections or le
 		);
 	}
 	expect(JSON.stringify(result)).not.toContain("example-");
+});
+
+describe("Claude limit resets", () => {
+	const now = Date.UTC(2026, 11, 1);
+	const usage = {
+		five_hour: { utilization: 100, resets_at: "2026-12-01T05:00:00Z" },
+		seven_day: { utilization: 40, resets_at: "2026-12-05T00:00:00Z" },
+	};
+	const grants = {
+		eligible: true,
+		next_grant_id: "fable",
+		grants: [
+			{
+				id: "fable",
+				label: "Fable limit reset",
+				resets_left: 2,
+				ends_at: "2026-12-20T00:00:00Z",
+				usable_now: true,
+			},
+			{ id: "old", resets_left: 1, ends_at: "2026-11-01T00:00:00Z" },
+			{ id: "later", resets_left: 1, use_requires_limit: true },
+		],
+	};
+
+	it("offers only the grant Claude selects and counts every live reset", () => {
+		expect(parseClaudeSavedResets(grants, now)).toEqual({
+			availableCount: 3,
+			entries: [
+				{
+					id: "cedar_ember:fable",
+					expiresAt: Date.UTC(2026, 11, 20),
+					title: "Fable limit reset",
+				},
+				{ expiresAt: Date.UTC(2026, 11, 20), title: "Fable limit reset" },
+				{ expiresAt: 0 },
+			],
+		});
+	});
+
+	it("explains why a held reset cannot be spent yet", () => {
+		expect(
+			parseClaudeSavedResets(
+				{
+					...grants,
+					cooldown_until: "2026-12-02T00:00:00Z",
+					grants: [{ ...grants.grants[0], usable_now: false }],
+				},
+				now,
+			),
+		).toMatchObject({
+			availableCount: 2,
+			availableAt: Date.UTC(2026, 11, 2),
+			requiresLimit: true,
+		});
+		expect(parseClaudeSavedResets(null, now)).toEqual({
+			availableCount: 0,
+			entries: [],
+		});
+		expect(parseClaudeSavedResets({ grants: [] }, now)).toBeUndefined();
+	});
+
+	it("reads the session reset and when the next one becomes available", () => {
+		expect(
+			parseClaudeSessionReset(
+				{
+					eligible: true,
+					arm: "reset",
+					available: true,
+					weekly_resets_at: "2026-12-05T00:00:00Z",
+				},
+				now,
+			),
+		).toEqual({
+			availableCount: 1,
+			requiresLimit: true,
+			entries: [{ id: "juniper_tide", expiresAt: Date.UTC(2026, 11, 5) }],
+		});
+		expect(
+			parseClaudeSessionReset(
+				{
+					eligible: true,
+					arm: "reset",
+					available: false,
+					next_available_at: "2026-12-03T00:00:00Z",
+				},
+				now,
+			),
+		).toEqual({
+			availableCount: 0,
+			requiresLimit: true,
+			entries: [],
+			availableAt: Date.UTC(2026, 11, 3),
+		});
+		expect(
+			parseClaudeSessionReset({ eligible: true, arm: "control" }, now),
+		).toEqual({ availableCount: 0, entries: [] });
+	});
+
+	function fixture(options: {
+		cedar?: unknown;
+		juniper?: unknown;
+		organization?: string;
+		result?: unknown;
+		status?: number;
+	}) {
+		vi.spyOn(Date, "now").mockReturnValue(now);
+		const integration = {
+			list: async () => ({
+				data: [
+					{
+						id: "anthropic",
+						connections: [
+							{
+								id: "claude",
+								label: "claude@example.com",
+								type: "credential",
+								method: "oauth",
+							},
+						],
+					},
+				],
+			}),
+			connection: {
+				resolve: async () => ({
+					type: "oauth",
+					access: "claude-token",
+					expires: now + 60_000,
+				}),
+			},
+		} as unknown as Parameters<typeof loadSubscriptionQuotas>[0];
+		const fetcher = vi
+			.spyOn(globalThis, "fetch")
+			.mockImplementation(async (url, init) => {
+				const href = String(url);
+				if (href.endsWith("/usage?cedar_ember=1&skip_spend=1"))
+					return Response.json({
+						...usage,
+						cedar_ember: options.cedar ?? null,
+					});
+				if (href.endsWith("/usage?at_wall=1&skip_spend=1"))
+					return Response.json({
+						...usage,
+						juniper_tide: options.juniper ?? null,
+					});
+				if (href.endsWith("/api/oauth/profile"))
+					return Response.json({
+						organization: { uuid: options.organization ?? "org-1" },
+					});
+				if (
+					href ===
+						"https://api.anthropic.com/api/organizations/org-1/reset_rate_limits" &&
+					init?.method === "POST"
+				)
+					return Response.json(options.result ?? { result: "reset" }, {
+						status: options.status ?? 200,
+					});
+				throw Error(`unexpected request ${href}`);
+			});
+		const apply = (creditId: string, accountId = "org-1") =>
+			applyReset(
+				integration,
+				{
+					providerID: "anthropic",
+					connectionId: "claude",
+					accountId,
+					creditId,
+				},
+				new AbortController().signal,
+			);
+		const posts = () =>
+			fetcher.mock.calls
+				.filter(([, init]) => init?.method === "POST")
+				.map(([, init]) => JSON.parse(String(init?.body)));
+		return { integration, fetcher, apply, posts };
+	}
+
+	it("lists a spendable Claude reset with the organization that owns it", async () => {
+		const { integration } = fixture({ cedar: grants });
+		const [quota] = await loadSubscriptionQuotas(
+			integration,
+			new AbortController().signal,
+		);
+		expect(quota).toMatchObject({
+			providerID: "anthropic",
+			accountId: "org-1",
+			resetSupported: true,
+			resetCredits: {
+				availableCount: 3,
+				connectionId: "claude",
+				accountId: "org-1",
+			},
+		});
+		expect(quota?.resetCredits?.entries[0]?.id).toBe("cedar_ember:fable");
+		expect(quota?.rows.map((row) => row.resetsAt)).toEqual([
+			Date.UTC(2026, 11, 1, 5),
+			Date.UTC(2026, 11, 5),
+		]);
+	});
+
+	it("spends the selected grant once with an idempotency key", async () => {
+		const { apply, posts } = fixture({ cedar: grants });
+		expect(await apply("cedar_ember:later")).toBe("unavailable");
+		expect(await apply("cedar_ember:fable", "org-2")).toBe("unavailable");
+		expect(posts()).toEqual([]);
+		expect(await apply("cedar_ember:fable")).toBe("applied");
+		expect(posts()).toEqual([
+			{
+				program: "cedar_ember",
+				grant_id: "fable",
+				request_id: expect.any(String),
+			},
+		]);
+	});
+
+	it("spends the session reset and reports a refusal", async () => {
+		const juniper = { eligible: true, arm: "reset", available: true };
+		expect(await fixture({ juniper }).apply("juniper_tide")).toBe("applied");
+		vi.restoreAllMocks();
+		const refused = fixture({ juniper, result: { result: "not_limited" } });
+		expect(await refused.apply("juniper_tide")).toBe("rejected");
+		expect(refused.posts()).toEqual([{ program: "juniper_tide" }]);
+		vi.restoreAllMocks();
+		const failed = fixture({ juniper, result: {}, status: 503 });
+		expect(await failed.apply("juniper_tide")).toBe("unknown");
+	});
+
+	it("has no resets for providers without them", async () => {
+		const { integration } = fixture({});
+		expect(
+			await applyReset(
+				integration,
+				{
+					providerID: "cursor",
+					connectionId: "claude",
+					accountId: "org-1",
+					creditId: "x",
+				},
+				new AbortController().signal,
+			),
+		).toBe("unavailable");
+	});
 });

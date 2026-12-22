@@ -14,7 +14,17 @@ const CURSOR_PLAN =
 const CODEX_USAGE = "https://chatgpt.com/backend-api/wham/usage";
 const CODEX_RESETS =
 	"https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
-const CLAUDE_USAGE = "https://api.anthropic.com/api/oauth/usage";
+const CLAUDE_API = "https://api.anthropic.com";
+const CLAUDE_USAGE = `${CLAUDE_API}/api/oauth/usage`;
+const CLAUDE_PROFILE = `${CLAUDE_API}/api/oauth/profile`;
+/** Claude's held resets: grants a user spends with "Reset for free". */
+const CLAUDE_SAVED_RESETS = "cedar_ember";
+/** Claude's session reset, offered once the 5-hour limit is reached. */
+const CLAUDE_SESSION_RESET = "juniper_tide";
+const CLAUDE_GRANT_ID = /^[a-z0-9_-]{1,40}$/;
+const CLAUDE_ORGANIZATION_ID = /^[A-Za-z0-9_-]{1,128}$/;
+/** Never list more single entries than this for one Claude grant. */
+const CLAUDE_GRANT_ENTRIES = 20;
 /** Claude Code release whose client identity the OAuth usage endpoint expects, as OMP sends it. */
 const CLAUDE_CODE_VERSION = "2.1.336";
 const CLAUDE_WINDOWS = [
@@ -357,11 +367,26 @@ function creditEntries(inventory: Record<string, unknown>, accountId: string) {
 	);
 }
 
+/** Providers whose held rate limit resets this server reads and spends. */
+const RESET_PROVIDERS = new Set(["openai", "anthropic"]);
 const pendingResets = new Set<string>();
 const submittedResets = new Map<string, string>();
 const consumedResets = new Set<string>();
 
+/** Spends a held rate limit reset with the provider that owns it. */
 export async function applyReset(
+	integration: Plugin.Context["integration"],
+	input: ResetInput,
+	signal: AbortSignal,
+): Promise<ResetResult> {
+	const provider = input.providerID ?? "openai";
+	if (provider === "openai") return applyCodexReset(integration, input, signal);
+	if (provider === "anthropic")
+		return applyClaudeReset(integration, input, signal);
+	return "unavailable";
+}
+
+async function applyCodexReset(
 	integration: Plugin.Context["integration"],
 	input: ResetInput,
 	signal: AbortSignal,
@@ -462,23 +487,300 @@ async function codexQuotas(
 	};
 }
 
-async function claudeQuotas(
-	access: string,
+type ResetCredits = NonNullable<SubscriptionQuota["resetCredits"]>;
+type ClaudeResets = Pick<
+	ResetCredits,
+	"availableCount" | "availableAt" | "requiresLimit" | "entries"
+>;
+
+function claudeHeaders(access: string): Record<string, string> {
+	return {
+		Accept: "application/json",
+		Authorization: `Bearer ${access}`,
+		"anthropic-beta": "oauth-2025-04-20",
+		"User-Agent": `claude-cli/${CLAUDE_CODE_VERSION} (external, cli)`,
+	};
+}
+
+/** The usage body lists Claude's limits; a probe query adds reset programs to it. */
+function isClaudeUsage(payload: Record<string, unknown>) {
+	return CLAUDE_WINDOWS.some(([key]) => key in payload);
+}
+
+/**
+ * Parses the `cedar_ember` block of `GET /api/oauth/usage?cedar_ember=1`:
+ * the resets Claude grants and the user spends with "Reset for free".
+ * Only the grant Claude selects in `next_grant_id` can be spent right now.
+ */
+export function parseClaudeSavedResets(
+	value: unknown,
+	now: number,
+): ClaudeResets | undefined {
+	if (value === null) return { availableCount: 0, entries: [] };
+	const status = record(value);
+	if (typeof status.eligible !== "boolean") return;
+	const cooldown = timestamp(status.cooldown_until);
+	const cooling = cooldown > now;
+	const next =
+		typeof status.next_grant_id === "string" ? status.next_grant_id : "";
+	const entries: ResetCredits["entries"][number][] = [];
+	let availableCount = 0;
+	let requiresLimit = false;
+	for (const value of Array.isArray(status.grants) ? status.grants : []) {
+		const grant = record(value);
+		if (typeof grant.id !== "string" || !CLAUDE_GRANT_ID.test(grant.id))
+			continue;
+		const left = number(grant.resets_left);
+		if (!left || !Number.isInteger(left)) continue;
+		const expiresAt = timestamp(grant.ends_at);
+		if (expiresAt && expiresAt <= now) continue;
+		availableCount += left;
+		const selected = grant.id === next;
+		const usable =
+			status.eligible &&
+			selected &&
+			grant.usable_now === true &&
+			grant.paused !== true &&
+			!cooling;
+		if (selected && !usable && grant.use_requires_limit !== false)
+			requiresLimit = true;
+		const title =
+			typeof grant.label === "string" && grant.label.trim()
+				? grant.label.trim()
+				: undefined;
+		for (let index = 0; index < Math.min(left, CLAUDE_GRANT_ENTRIES); index++)
+			entries.push({
+				...(usable && index === 0
+					? { id: `${CLAUDE_SAVED_RESETS}:${grant.id}` }
+					: {}),
+				expiresAt,
+				...(title ? { title } : {}),
+			});
+	}
+	entries.sort(
+		(a, b) =>
+			Number(!a.id) - Number(!b.id) ||
+			Number(!a.expiresAt) - Number(!b.expiresAt) ||
+			a.expiresAt - b.expiresAt,
+	);
+	return {
+		availableCount,
+		entries,
+		...(cooling ? { availableAt: cooldown } : {}),
+		...(requiresLimit ? { requiresLimit } : {}),
+	};
+}
+
+/**
+ * Parses the `juniper_tide` block of `GET /api/oauth/usage?at_wall=1`: a session
+ * reset Claude offers once the 5-hour limit is reached, valid until the weekly reset.
+ */
+export function parseClaudeSessionReset(
+	value: unknown,
+	now: number,
+): ClaudeResets | undefined {
+	if (value === null) return { availableCount: 0, entries: [] };
+	const status = record(value);
+	if (typeof status.eligible !== "boolean") return;
+	if (!status.eligible || status.arm !== "reset")
+		return { availableCount: 0, entries: [] };
+	const available = status.available === true;
+	const nextAt = timestamp(status.next_available_at);
+	return {
+		availableCount: available ? 1 : 0,
+		requiresLimit: true,
+		entries: available
+			? [
+					{
+						id: CLAUDE_SESSION_RESET,
+						expiresAt: timestamp(status.weekly_resets_at),
+					},
+				]
+			: [],
+		...(!available && nextAt > now ? { availableAt: nextAt } : {}),
+	};
+}
+
+/** Reads Claude's held resets from a probed usage body, then its session reset. */
+async function claudeResets(
+	payload: Record<string, unknown>,
+	headers: Record<string, string>,
 	signal: AbortSignal,
-): Promise<Pick<SubscriptionQuota, "rows" | "resetCredits">> {
-	const payload = await lookup(
-		CLAUDE_USAGE,
-		{
-			headers: {
-				Accept: "application/json",
-				Authorization: `Bearer ${access}`,
-				"anthropic-beta": "oauth-2025-04-20",
-				"User-Agent": `claude-cli/${CLAUDE_CODE_VERSION} (external, cli)`,
-			},
-		},
+): Promise<ClaudeResets | undefined> {
+	const now = Date.now();
+	const saved = parseClaudeSavedResets(
+		payload[CLAUDE_SAVED_RESETS] ?? null,
+		now,
+	);
+	if (saved && (saved.availableCount || saved.entries.some((e) => e.id)))
+		return saved;
+	const wall = await lookup(
+		`${CLAUDE_USAGE}?at_wall=1&skip_spend=1`,
+		{ headers },
 		signal,
 	);
-	return { rows: parseClaudeQuotas(payload) };
+	if (!isClaudeUsage(wall)) return saved;
+	const session = parseClaudeSessionReset(
+		wall[CLAUDE_SESSION_RESET] ?? null,
+		now,
+	);
+	if (!saved) return session;
+	if (!session) return saved;
+	return session.availableCount || session.availableAt ? session : saved;
+}
+
+async function claudeOrganization(
+	headers: Record<string, string>,
+	signal: AbortSignal,
+): Promise<string | undefined> {
+	const profile = await lookup(CLAUDE_PROFILE, { headers }, signal);
+	const id = record(profile.organization).uuid ?? profile.organization_uuid;
+	return typeof id === "string" && CLAUDE_ORGANIZATION_ID.test(id.trim())
+		? id.trim()
+		: undefined;
+}
+
+async function claudeQuotas(
+	access: string,
+	connectionId: string,
+	signal: AbortSignal,
+): Promise<Pick<SubscriptionQuota, "rows" | "resetCredits" | "accountId">> {
+	const headers = claudeHeaders(access);
+	let payload = await lookup(
+		`${CLAUDE_USAGE}?${CLAUDE_SAVED_RESETS}=1&skip_spend=1`,
+		{ headers },
+		signal,
+	);
+	const probed = isClaudeUsage(payload);
+	if (!probed) payload = await lookup(CLAUDE_USAGE, { headers }, signal);
+	const rows = parseClaudeQuotas(payload);
+	const resets = probed
+		? await claudeResets(payload, headers, signal)
+		: undefined;
+	if (!resets) return { rows };
+	// A reset is spent per organization, so resolve it only when one can be spent.
+	const accountId = resets.entries.some((e) => e.id)
+		? await claudeOrganization(headers, signal)
+		: undefined;
+	return {
+		rows,
+		...(accountId ? { accountId } : {}),
+		resetCredits: {
+			...resets,
+			entries: accountId
+				? resets.entries
+				: resets.entries.map(({ id: _id, ...entry }) => entry),
+			connectionId,
+			accountId: accountId ?? "",
+		},
+	};
+}
+
+const CLAUDE_REJECTED = new Set([
+	"not_limited",
+	"nothing_to_reset",
+	"no_credit",
+	"ineligible",
+	"expired",
+	"unavailable",
+]);
+
+async function applyClaudeReset(
+	integration: Plugin.Context["integration"],
+	input: ResetInput,
+	signal: AbortSignal,
+): Promise<ResetResult> {
+	const { accountId, connectionId, creditId } = input;
+	const key = JSON.stringify(["anthropic", connectionId, creditId]);
+	if (pendingResets.has(key)) return "busy";
+	pendingResets.add(key);
+	let sent = false;
+	try {
+		const { data } = await integration.list(undefined, { signal });
+		const connection = data
+			.find((i) => i.id === "anthropic")
+			?.connections.find(
+				(c) => c.type === "credential" && c.id === connectionId,
+			);
+		if (
+			connection?.type !== "credential" ||
+			connection.method !== "oauth" ||
+			connection.status?.status === "needs_auth"
+		)
+			return "unavailable";
+		const credential = await integration.connection.resolve(connection);
+		if (
+			credential?.type !== "oauth" ||
+			!credential.access ||
+			!(credential.expires > Date.now())
+		)
+			return "unavailable";
+		const headers = claudeHeaders(credential.access);
+		const payload = await lookup(
+			`${CLAUDE_USAGE}?${CLAUDE_SAVED_RESETS}=1&skip_spend=1`,
+			{ headers },
+			signal,
+		);
+		if (!isClaudeUsage(payload)) return "unavailable";
+		const resets = await claudeResets(payload, headers, signal);
+		if (!resets?.entries.some((entry) => entry.id === creditId))
+			return "unavailable";
+		const organization = await claudeOrganization(headers, signal);
+		if (!organization || (accountId && organization !== accountId))
+			return "unavailable";
+		signal.throwIfAborted();
+		let body: string;
+		if (creditId === CLAUDE_SESSION_RESET)
+			body = JSON.stringify({ program: CLAUDE_SESSION_RESET });
+		else {
+			const requestId = submittedResets.get(key) ?? crypto.randomUUID();
+			submittedResets.set(key, requestId);
+			body = JSON.stringify({
+				program: CLAUDE_SAVED_RESETS,
+				grant_id: creditId.slice(CLAUDE_SAVED_RESETS.length + 1),
+				request_id: requestId,
+			});
+		}
+		sent = true;
+		const response = await fetch(
+			`${CLAUDE_API}/api/organizations/${encodeURIComponent(organization)}/reset_rate_limits`,
+			{
+				method: "POST",
+				headers: { ...headers, "Content-Type": "application/json" },
+				body,
+				redirect: "error",
+				signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
+			},
+		);
+		const result = record(await response.json().catch(() => ({}))).result;
+		if (!response.ok) {
+			// The server refused the request; a timeout or 5xx may still have spent it.
+			const refused =
+				response.status >= 400 &&
+				response.status < 500 &&
+				response.status !== 408 &&
+				response.status !== 429;
+			if (refused) submittedResets.delete(key);
+			return refused ? "rejected" : "unknown";
+		}
+		if (
+			result === "reset" ||
+			result === "already_used" ||
+			result === "already_redeemed"
+		) {
+			submittedResets.delete(key);
+			return "applied";
+		}
+		if (typeof result === "string" && CLAUDE_REJECTED.has(result)) {
+			submittedResets.delete(key);
+			return "rejected";
+		}
+		return "unknown";
+	} catch {
+		return sent ? "unknown" : "unavailable";
+	} finally {
+		pendingResets.delete(key);
+	}
 }
 
 async function openCodeQuotas(
@@ -636,15 +938,17 @@ export async function loadSubscriptionQuotas(
 							id === "cursor"
 								? { rows: await cursorQuotas(credential.access, signal) }
 								: id === "anthropic"
-									? await claudeQuotas(credential.access, signal)
+									? await claudeQuotas(credential.access, connection.id, signal)
 									: await codexQuotas(credential.access, connection.id, signal);
 						if (!quota.rows.length && !quota.resetCredits) return;
 						// The label is display text and may repeat. Quotas travel with the
-						// credential connection id and, for Codex, the account id from its token.
+						// credential connection id and the provider account id when known:
+						// the Codex account from its token, the Claude organization.
 						return {
 							providerID: id,
 							account: connection.label,
 							connectionId: connection.id,
+							...(RESET_PROVIDERS.has(id) ? { resetSupported: true } : {}),
 							...quota,
 						};
 					},

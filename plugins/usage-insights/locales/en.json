@@ -37,11 +37,9 @@
 	"Expires {{date}}": "Expires {{date}}",
 	"Expiry date unavailable": "Expiry date unavailable",
 	"Use reset {{id}}": "Use reset {{id}}",
-	"Apply Codex reset?": "Apply Codex reset?",
 	"Spend reset {{id}} for {{account}}?": "Spend reset {{id}} for {{account}}?",
 	"Confirm": "Confirm",
 	"Cancel": "Cancel",
-	"Codex reset": "Codex reset",
 	"Reset applied.": "Reset applied.",
 	"Reset not confirmed: {{result}}": "Reset not confirmed: {{result}}",
 	"unknown": "unknown",
@@ -142,5 +140,10 @@
 	"Next reset to use: {{date}}": "Next reset to use: {{date}}",
 	"Spend the nearest reset for {{account}}?": "Spend the nearest reset for {{account}}?",
 	"model steps unavailable": "model steps unavailable",
-	"{{n}} model steps": "{{n}} model steps"
+	"{{n}} model steps": "{{n}} model steps",
+	"in {{time}}": "in {{time}}",
+	"Apply {{provider}} reset?": "Apply {{provider}} reset?",
+	"{{provider}} reset": "{{provider}} reset",
+	"Next reset available: {{date}}": "Next reset available: {{date}}",
+	"A reset can be used once a limit is reached.": "A reset can be used once a limit is reached."
 }

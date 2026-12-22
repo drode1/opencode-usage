@@ -37,11 +37,9 @@
 	"Expires {{date}}": "Действует до {{date}}",
 	"Expiry date unavailable": "Срок действия неизвестен",
 	"Use reset {{id}}": "Использовать сброс {{id}}",
-	"Apply Codex reset?": "Применить сброс Codex?",
 	"Spend reset {{id}} for {{account}}?": "Потратить сброс {{id}} для {{account}}?",
 	"Confirm": "Подтвердить",
 	"Cancel": "Отмена",
-	"Codex reset": "Сброс Codex",
 	"Reset applied.": "Сброс применён.",
 	"Reset not confirmed: {{result}}": "Сброс не подтверждён: {{result}}",
 	"unknown": "неизвестно",
@@ -142,5 +140,10 @@
 	"Next reset to use: {{date}}": "Ближайший сброс: {{date}}",
 	"Spend the nearest reset for {{account}}?": "Использовать ближайший сброс для {{account}}?",
 	"model steps unavailable": "шагов модели нет",
-	"{{n}} model steps": "шагов модели: {{n}}"
+	"{{n}} model steps": "шагов модели: {{n}}",
+	"in {{time}}": "через {{time}}",
+	"Apply {{provider}} reset?": "Применить сброс {{provider}}?",
+	"{{provider}} reset": "Сброс {{provider}}",
+	"Next reset available: {{date}}": "Следующий сброс станет доступен: {{date}}",
+	"A reset can be used once a limit is reached.": "Сброс можно использовать, когда лимит исчерпан."
 }

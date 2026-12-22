@@ -140,6 +140,7 @@ module.exports = plugin.defineWindow((ctx) => {
 		usageCard,
 		usageRow,
 		nearestCredit,
+		duration,
 	} = localizedViews(tr);
 	function localTimestamp(at) {
 		const minutes = Math.floor(at / 60000 + system.UtcOffset(at) / 60);
@@ -720,8 +721,11 @@ module.exports = plugin.defineWindow((ctx) => {
 					usageRow(tr("Last 30 Days"), value(monthly, ids)),
 				];
 			}
+			// The date the current window ends, then how long is left until then.
 			function resetLabel(at) {
-				return at && at > now ? localTimestamp(at) : tr("Not started");
+				return at && at > now
+					? `${localTimestamp(at)} · ${tr("in {{time}}", { time: duration(at - now) })}`
+					: tr("Not started");
 			}
 			const hasGo = accounts.some((a) => a.providerID === "opencode-go");
 			const hasConsole = accounts.some((a) => a.providerID === "opencode");
@@ -830,6 +834,12 @@ module.exports = plugin.defineWindow((ctx) => {
 						credits.accountId !== accountId);
 				return { credits: mismatch ? undefined : credits, mismatch };
 			}
+			// Older servers send no resetSupported and had resets only for Codex.
+			function supportsResets(account) {
+				return typeof account.resetSupported === "boolean"
+					? account.resetSupported
+					: account.providerID === "openai";
+			}
 			function accountRows(account) {
 				const rows =
 					account.connectionId &&
@@ -846,7 +856,7 @@ module.exports = plugin.defineWindow((ctx) => {
 					account.connectionId && attributed ? attributed.status : UNAVAILABLE;
 				if (status)
 					rows.push(ui.text(tr(status), { size: 12, color: "text-weak" }));
-				if (account.providerID !== "openai") return rows;
+				if (!supportsResets(account) && !account.resetCredits) return rows;
 				const bound = boundCredits(account);
 				if (bound.mismatch) {
 					rows.push(
@@ -874,16 +884,36 @@ module.exports = plugin.defineWindow((ctx) => {
 					),
 				);
 				const usable = nearestCredit(credits.entries, now);
-				for (const credit of credits.entries)
+				for (const credit of credits.entries) {
+					const expiry = credit.expiresAt
+						? tr("Expires {{date}}", {
+								date: localTimestamp(credit.expiresAt),
+							})
+						: tr("Expiry date unavailable");
 					rows.push(
 						ui.text(
-							credit.expiresAt
-								? tr("Expires {{date}}", {
-										date: localTimestamp(credit.expiresAt),
-									})
-								: tr("Expiry date unavailable"),
+							typeof credit.title === "string" && credit.title
+								? `${credit.title} · ${expiry}`
+								: expiry,
 							{ size: 12, color: "text-weak", py: 2 },
 						),
+					);
+				}
+				if (!usable && credits.availableAt > now)
+					rows.push(
+						ui.text(
+							tr("Next reset available: {{date}}", {
+								date: localTimestamp(credits.availableAt),
+							}),
+							{ size: 12, color: "text-weak" },
+						),
+					);
+				else if (!usable && credits.availableCount && credits.requiresLimit)
+					rows.push(
+						ui.text(tr("A reset can be used once a limit is reached."), {
+							size: 12,
+							color: "text-weak",
+						}),
 					);
 				if (usable)
 					rows.push(
@@ -903,7 +933,9 @@ module.exports = plugin.defineWindow((ctx) => {
 								try {
 									if (
 										!(await dialog.ConfirmAsync({
-											title: tr("Apply Codex reset?"),
+											title: tr("Apply {{provider}} reset?", {
+												provider: quotaTitle(account),
+											}),
 											body: tr("Spend the nearest reset for {{account}}?", {
 												account: account.account,
 											}),
@@ -916,6 +948,10 @@ module.exports = plugin.defineWindow((ctx) => {
 										"my-usage-subscriptions",
 										"applyReset",
 										{
+											// Older servers know only Codex resets and get no providerID for them.
+											...(account.providerID === "openai"
+												? {}
+												: { providerID: account.providerID }),
 											connectionId: credits.connectionId,
 											accountId: credits.accountId,
 											creditId: usable.id,
@@ -924,7 +960,9 @@ module.exports = plugin.defineWindow((ctx) => {
 									);
 									const result = res.json?.output ?? res.json;
 									await dialog.AlertAsync({
-										title: tr("Codex reset"),
+										title: tr("{{provider}} reset", {
+											provider: quotaTitle(account),
+										}),
 										body:
 											res.ok && result === "applied"
 												? tr("Reset applied.")
@@ -942,10 +980,7 @@ module.exports = plugin.defineWindow((ctx) => {
 							}),
 						]),
 					);
-				if (
-					credits.availableCount >
-					credits.entries.filter((credit) => credit.id).length
-				)
+				if (credits.availableCount > credits.entries.length)
 					rows.push(
 						ui.text(tr("Individual details are unavailable for some resets."), {
 							size: 12,

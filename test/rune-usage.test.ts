@@ -798,6 +798,9 @@ function createRuneProviders(options: {
 	clock?: () => number;
 	prices?: Record<string, unknown>[];
 	priceRpc?: () => Promise<unknown>;
+	confirm?: boolean;
+	resetCalls?: unknown[];
+	dialogs?: string[];
 	requests?: string[];
 	historyCalls?: HistoryInput[];
 	owners?: string[];
@@ -901,8 +904,10 @@ function createRuneProviders(options: {
 						json: { output: { status: "ok", sessions: [], accounts } },
 					};
 				}
-				if (method === "applyReset")
+				if (method === "applyReset") {
+					options.resetCalls?.push(input);
 					return { ok: true, json: { output: "applied" } };
+				}
 				if (method === "prices")
 					return (
 						options.priceRpc?.() ?? {
@@ -982,8 +987,13 @@ function createRuneProviders(options: {
 			UtcOffset: () => options.offset ?? 0,
 		},
 		Dialog: {
-			ConfirmAsync: async () => false,
-			AlertAsync: async () => {},
+			ConfirmAsync: async (dialog: { title: string }) => {
+				options.dialogs?.push(dialog.title);
+				return options.confirm ?? false;
+			},
+			AlertAsync: async (dialog: { title: string }) => {
+				options.dialogs?.push(dialog.title);
+			},
 		},
 		Tabs: { Open: () => {} },
 		Layout: { OpenPanel: () => {} },
@@ -2178,4 +2188,114 @@ it("retries a price RPC failure but accepts an empty catalog", async () => {
 	expect(recovered).not.toContain("Refresh");
 	expect(recovered).not.toContain("Could not load model prices.");
 	expect(requests).toBe(2);
+});
+
+it("показывает сбросы любого провайдера, который их поддерживает, и сколько осталось до конца окна", async () => {
+	const now = Date.UTC(2026, 11, 10, 12);
+	const resetCalls: unknown[] = [];
+	const dialogs: string[] = [];
+	const { draw } = createRuneProviders({
+		now,
+		confirm: true,
+		resetCalls,
+		dialogs,
+		quotas: [
+			{
+				providerID: "anthropic",
+				account: "claude@example.com",
+				connectionId: "claude",
+				accountId: "org-1",
+				resetSupported: true,
+				rows: [quotaRow("5-hour limit", 100, now + 2.5 * 3_600_000)],
+				resetCredits: {
+					availableCount: 2,
+					connectionId: "claude",
+					accountId: "org-1",
+					entries: [
+						{
+							id: "cedar_ember:fable",
+							expiresAt: Date.UTC(2100, 0, 1),
+							title: "Fable limit reset",
+						},
+						{ expiresAt: Date.UTC(2100, 0, 1), title: "Fable limit reset" },
+					],
+				},
+			},
+			{
+				providerID: "anthropic",
+				account: "second@example.com",
+				connectionId: "claude-2",
+				resetSupported: true,
+				rows: [quotaRow("5-hour limit", 20, now + 3 * 86_400_000)],
+				resetCredits: {
+					availableCount: 1,
+					connectionId: "claude-2",
+					accountId: "",
+					requiresLimit: true,
+					entries: [{ expiresAt: 0 }],
+				},
+			},
+			{
+				providerID: "anthropic",
+				account: "cooldown@example.com",
+				connectionId: "claude-3",
+				resetSupported: true,
+				rows: [],
+				resetCredits: {
+					availableCount: 0,
+					connectionId: "claude-3",
+					accountId: "",
+					availableAt: Date.UTC(2026, 11, 11),
+					entries: [],
+				},
+			},
+			{
+				providerID: "cursor",
+				account: "cursor",
+				connectionId: "cursor",
+				resetSupported: false,
+				rows: [quotaRow("Cursor Models", 50, 0)],
+			},
+		],
+	});
+	const tree = await draw();
+	const found = cards(tree);
+	const [claude, waiting, cooldown, cursor] = found.map(textValues);
+	expect(claude).toContain("2 available");
+	expect(claude).toContain("Use reset");
+	expect(claude.some((v) => v.startsWith("Fable limit reset · Expires"))).toBe(
+		true,
+	);
+	expect(claude).not.toContain(
+		"Individual details are unavailable for some resets.",
+	);
+	expect(
+		claude.some(
+			(v) =>
+				v.startsWith(`D${now + 2.5 * 3_600_000} `) &&
+				v.endsWith(" · in 2h 30m"),
+		),
+	).toBe(true);
+	expect(waiting).not.toContain("Use reset");
+	expect(waiting).toContain("A reset can be used once a limit is reached.");
+	expect(waiting.some((v) => v.endsWith(" · in 3d"))).toBe(true);
+	expect(cooldown).toContain(
+		`Next reset available: D${Date.UTC(2026, 11, 11)} 00:00`,
+	);
+	expect(cursor).not.toContain("Rate Limit Resets");
+	expect(cursor).toContain("Not started");
+	let press: unknown;
+	walk(found[0], (n) => {
+		if (n.props.text === "Use reset") press = n.props.onPress;
+	});
+	await (press as () => Promise<void>)();
+	expect(resetCalls).toEqual([
+		{
+			providerID: "anthropic",
+			connectionId: "claude",
+			accountId: "org-1",
+			creditId: "cedar_ember:fable",
+		},
+	]);
+	expect(dialogs).toEqual(["Apply Anthropic reset?", "Anthropic reset"]);
 });

@@ -23,7 +23,7 @@ For an optional estimate, place `usage-estimate.json` beside `opencode.db` with 
 
 ## Install
 
-**Rune, My usage.** The package exports `plugins/usage-insights/plugin.toml` as `./gui-experimental`. Skip manual installation if the Git package is active. Manual installation: Download `usage-insights-rune-plugin-vX.Y.Z.zip` from [Releases](https://github.com/drode1/opencode-usage/releases) or take `plugins/usage-insights` from the tag, and copy the whole folder to `<data>/plugins/usage-insights`. On macOS `<data>` is `~/Library/Application Support/rune-opencode`. Allow the plugin on first start and grant `server-write`: Rune needs it for RPC calls over POST. A Codex credit reset still asks for its own confirmation.
+**Rune, My usage.** The package exports `plugins/usage-insights/plugin.toml` as `./gui-experimental`. Skip manual installation if the Git package is active. Manual installation: Download `usage-insights-rune-plugin-vX.Y.Z.zip` from [Releases](https://github.com/drode1/opencode-usage/releases) or take `plugins/usage-insights` from the tag, and copy the whole folder to `<data>/plugins/usage-insights`. On macOS `<data>` is `~/Library/Application Support/rune-opencode`. Allow the plugin on first start and grant `server-write`: Rune needs it for RPC calls over POST. Spending a rate limit reset (Codex or Claude) still asks for its own confirmation. Each limit shows the date its window ends and the time left until then.
 
 **Server package.** Pin an exact tag in `opencode.json`, then restart OpenCode:
 

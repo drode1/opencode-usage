@@ -11,14 +11,16 @@ const QuotaRow = Schema.Struct({
 	resetsAt: Schema.Number,
 });
 
+const ProviderID = Schema.Literals([
+	"cursor",
+	"openai",
+	"anthropic",
+	"opencode",
+	"opencode-go",
+]);
+
 const SubscriptionQuota = Schema.Struct({
-	providerID: Schema.Literals([
-		"cursor",
-		"openai",
-		"anthropic",
-		"opencode",
-		"opencode-go",
-	]),
+	providerID: ProviderID,
 	account: Schema.String,
 	/**
 	 * Stable identity of the credential connection. Optional so a newer window
@@ -28,15 +30,25 @@ const SubscriptionQuota = Schema.Struct({
 	/** Provider account id, such as chatgpt_account_id, when the provider reports one. */
 	accountId: Schema.optional(Schema.String),
 	rows: Schema.Array(QuotaRow),
+	/**
+	 * True when the provider has rate limit resets and the server can read them.
+	 * Older servers omit it; the window then assumes resets only for Codex.
+	 */
+	resetSupported: Schema.optional(Schema.Boolean),
 	resetCredits: Schema.optional(
 		Schema.Struct({
 			availableCount: Schema.Number,
 			connectionId: Schema.String,
 			accountId: Schema.String,
+			/** When a held reset becomes usable again, such as after a cooldown. */
+			availableAt: Schema.optional(Schema.Number),
+			/** The provider applies a held reset only once a limit is reached. */
+			requiresLimit: Schema.optional(Schema.Boolean),
 			entries: Schema.Array(
 				Schema.Struct({
 					id: Schema.optional(Schema.String),
 					expiresAt: Schema.Number,
+					title: Schema.optional(Schema.String),
 				}),
 			),
 		}),
@@ -54,6 +66,8 @@ const ResetResult = Schema.Literals([
 ]);
 export type ResetResult = typeof ResetResult.Type;
 const ResetInput = Schema.Struct({
+	/** Provider that owns the reset. Older windows omit it and mean Codex. */
+	providerID: Schema.optional(ProviderID),
 	connectionId: Schema.String,
 	accountId: Schema.String,
 	creditId: Schema.String,

@@ -23,7 +23,7 @@
 
 ## Установка
 
-**Rune, My usage.** Пакет подключает `./gui-experimental` через `plugins/usage-insights/plugin.toml`. Если плагин уже загружен из Git, не ставьте вторую копию. Для ручной установки: Скачайте `usage-insights-rune-plugin-vX.Y.Z.zip` из [Releases](https://github.com/drode1/opencode-usage/releases) или возьмите `plugins/usage-insights` из тега и скопируйте папку целиком в `<data>/plugins/usage-insights`. В macOS `<data>` — `~/Library/Application Support/rune-opencode`. При первом запуске подтвердите включение плагина и разрешение `server-write`: Rune требует его для вызовов RPC через POST. Сброс кредита Codex по-прежнему требует отдельного подтверждения.
+**Rune, My usage.** Пакет подключает `./gui-experimental` через `plugins/usage-insights/plugin.toml`. Если плагин уже загружен из Git, не ставьте вторую копию. Для ручной установки: Скачайте `usage-insights-rune-plugin-vX.Y.Z.zip` из [Releases](https://github.com/drode1/opencode-usage/releases) или возьмите `plugins/usage-insights` из тега и скопируйте папку целиком в `<data>/plugins/usage-insights`. В macOS `<data>` — `~/Library/Application Support/rune-opencode`. При первом запуске подтвердите включение плагина и разрешение `server-write`: Rune требует его для вызовов RPC через POST. Использование сброса лимитов (Codex или Claude) по-прежнему требует отдельного подтверждения. У каждого лимита видно, когда закончится текущее окно и сколько до этого осталось.
 
 **Серверный пакет.** Закрепите точный тег в `opencode.json` и перезапустите OpenCode:
 
