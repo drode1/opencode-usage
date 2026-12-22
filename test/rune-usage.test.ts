@@ -1202,6 +1202,7 @@ it("отменяет отложенный повтор при закрытии �
 });
 it("ограничивает повтор квот и скрывает содержимое ошибки", async () => {
 	const timers: Array<() => void> = [];
+	let retries = 0;
 	const { draw } = createRuneProviders({
 		quotas: [],
 		timers,
@@ -1209,14 +1210,21 @@ it("ограничивает повтор квот и скрывает соде�
 		quotaRpc: async () => {
 			throw Error("private");
 		},
-		quotaRetry: async () => ({
-			ok: false,
-			status: 400,
-			json: { type: "rpc.unavailable", message: "private" },
-		}),
+		quotaRetry: async () => {
+			retries++;
+			return {
+				ok: false,
+				status: 400,
+				json: { type: "rpc.unavailable", message: "private" },
+			};
+		},
 	});
 	await draw();
-	await timers.shift()?.();
+	while (timers.length && retries < 10) {
+		await timers.shift()?.();
+		await new Promise((resolve) => setImmediate(resolve));
+	}
+	expect(retries).toBe(4);
 	const text = textValues(await draw()).join(" ");
 	expect(text).toContain("HTTP 400 (rpc.unavailable)");
 	expect(text).not.toContain("private");

@@ -170,6 +170,8 @@ module.exports = plugin.defineWindow((ctx) => {
 			return subscriptions;
 		const entry = { key, at: now, rows: undefined, error: "" };
 		subscriptions = entry;
+		// A cold server answers rpc.unavailable until the location's plugins have started.
+		let coldRetries = 3;
 		function load(retry) {
 			if (subscriptions !== entry) return;
 			let request;
@@ -219,6 +221,13 @@ module.exports = plugin.defineWindow((ctx) => {
 				if (accountKey && next !== accountKey) resetSnapshot(system.Now());
 				accountKey = next;
 				entry.rows = rows;
+			} else if (
+				response?.json?.type === "rpc.unavailable" &&
+				coldRetries > 0
+			) {
+				coldRetries--;
+				setTimeout(() => load(retry), 1000);
+				return;
 			} else if (!retry && ![401, 403, 429].includes(response?.status)) {
 				setTimeout(() => load(true), 1000);
 				return;
