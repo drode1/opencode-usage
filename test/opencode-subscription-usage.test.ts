@@ -183,8 +183,15 @@ describe("selected Codex reset", () => {
 	])("sanitizes %s", async (code, result) => {
 		const { apply, fetcher } = fixture(code, code);
 		expect(await apply("second")).toBe(result);
-		if (result === "unknown") expect(await apply("second")).toBe("unknown");
 		expect(fetcher).toHaveBeenCalledTimes(2);
+		if (result === "unknown") {
+			expect(await apply("second")).toBe("unknown");
+			expect(fetcher).toHaveBeenCalledTimes(4);
+			expect(fetcher.mock.calls[2][0]).toBe(inventoryUrl);
+			expect(fetcher.mock.calls[3][1]?.body).toBe(
+				fetcher.mock.calls[1][1]?.body,
+			);
+		}
 	});
 });
 

@@ -24,12 +24,14 @@
 		"tar": "8.1.2",
 		"vite": "7.3.8"
 	},
+	"dependencies": {
+		"effect": "4.1.0"
+	},
 	"devDependencies": {
 		"@biomejs/biome": "^2.6.4",
 		"@opencode/client": "2.4.4",
 		"@opencode/plugin": "2.4.4",
 		"@types/node": "^26.6.6",
-		"effect": "4.1.0",
 		"typescript": "^7.0.2",
 		"vitest": "^5.0.5"
 	},

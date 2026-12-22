@@ -341,11 +341,9 @@ function creditEntries(inventory: Record<string, unknown>, accountId: string) {
 			typeof credit.id === "string" && credit.id.trim() ? credit.id : undefined;
 		if (id && seen.has(id)) continue;
 		if (id) seen.add(id);
-		const submitted = submittedResets.get(JSON.stringify([accountId, id]));
-		if (submitted === "unavailable") continue;
+		if (consumedResets.has(JSON.stringify([accountId, id]))) continue;
 		const available =
 			credit.status === "available" &&
-			!submitted &&
 			(credit.expires_at == null || Number.isFinite(expiry));
 		entries.push(
 			available && id
@@ -360,7 +358,8 @@ function creditEntries(inventory: Record<string, unknown>, accountId: string) {
 }
 
 const pendingResets = new Set<string>();
-const submittedResets = new Map<string, "unknown" | "unavailable">();
+const submittedResets = new Map<string, string>();
+const consumedResets = new Set<string>();
 
 export async function applyReset(
 	integration: Plugin.Context["integration"],
@@ -371,6 +370,7 @@ export async function applyReset(
 	const key = JSON.stringify([accountId, creditId]);
 	if (pendingResets.has(key)) return "busy";
 	pendingResets.add(key);
+	let sent = false;
 	try {
 		const { data } = await integration.list(undefined, { signal });
 		const connection = data
@@ -394,17 +394,18 @@ export async function applyReset(
 		const headers = codexHeaders(credential.access);
 		if (!headers || headers["ChatGPT-Account-Id"] !== accountId)
 			return "unavailable";
-		const previous = submittedResets.get(key);
-		if (previous) return previous;
+		if (consumedResets.has(key)) return "unavailable";
 		const inventory = await lookup(CODEX_RESETS, { headers }, signal);
 		if (!creditEntries(inventory, accountId).some((c) => c.id === creditId))
 			return "unavailable";
 		signal.throwIfAborted();
+		const requestId = submittedResets.get(key) ?? crypto.randomUUID();
 		const body = JSON.stringify({
 			credit_id: creditId,
-			redeem_request_id: crypto.randomUUID(),
+			redeem_request_id: requestId,
 		});
-		submittedResets.set(key, "unknown");
+		submittedResets.set(key, requestId);
+		sent = true;
 		const response = await lookup(
 			`${CODEX_RESETS}/consume`,
 			{
@@ -415,7 +416,8 @@ export async function applyReset(
 			signal,
 		);
 		if (response.code === "reset" || response.code === "already_redeemed") {
-			submittedResets.set(key, "unavailable");
+			submittedResets.delete(key);
+			consumedResets.add(key);
 			return "applied";
 		}
 		if (response.code === "nothing_to_reset" || response.code === "no_credit") {
@@ -424,7 +426,7 @@ export async function applyReset(
 		}
 		return "unknown";
 	} catch {
-		return submittedResets.get(key) ?? "unavailable";
+		return sent ? "unknown" : "unavailable";
 	} finally {
 		pendingResets.delete(key);
 	}
