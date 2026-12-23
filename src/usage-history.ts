@@ -172,7 +172,7 @@ export async function historyPage(
 const fields = `json_extract(data, '$.time.completed', '$.status',
 	'$.model.providerID', '$.credentialID', '$.model.id', '$.cost',
 	'$.tokens.input', '$.tokens.output', '$.tokens.reasoning',
-	'$.tokens.cache.read', '$.tokens.cache.write')`;
+	'$.tokens.cache.read', '$.tokens.cache.write', '$.finish')`;
 
 // Send ordinary account rows even to windows opened before estimates existed.
 // Keep the rule on both shares so panels can regroup them if a connection is missing.
@@ -390,6 +390,7 @@ export function readPage(
 				reason,
 				read,
 				write,
+				finish,
 			] = JSON.parse(raw);
 			const compact = m.type === "compaction";
 			if (compact && !["completed", "failed", "running"].includes(status)) {
@@ -404,9 +405,12 @@ export function readPage(
 				continue;
 			}
 			if (at < from || at >= to) continue;
-			// Failed, interrupted and imported replies may record no usage at
-			// all. There is nothing to add, so they do not make a page partial.
-			if ([price, inp, out, reason, read, write].every((v) => v === null))
+			// Failed and unfinished requests record no usage, so nothing is lost.
+			// A successful one without usage still makes the page partial.
+			if (
+				(compact ? status === "failed" : !finish || finish === "error") &&
+				[price, inp, out, reason, read, write].every((v) => v === null)
+			)
 				continue;
 			const cost = amount(price, true);
 			const inputTokens = amount(inp);
