@@ -42,6 +42,8 @@ const SubscriptionQuota = Schema.Struct({
 			accountId: Schema.String,
 			/** When a held reset becomes usable again, such as after a cooldown. */
 			availableAt: Schema.optional(Schema.Number),
+			/** The provider no longer accepts this client version, so the count is not known. */
+			outdatedClient: Schema.optional(Schema.Boolean),
 			/** The provider applies a held reset only once a limit is reached. */
 			requiresLimit: Schema.optional(Schema.Boolean),
 			entries: Schema.Array(

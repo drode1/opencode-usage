@@ -490,8 +490,20 @@ async function codexQuotas(
 type ResetCredits = NonNullable<SubscriptionQuota["resetCredits"]>;
 type ClaudeResets = Pick<
 	ResetCredits,
-	"availableCount" | "availableAt" | "requiresLimit" | "entries"
+	| "availableCount"
+	| "availableAt"
+	| "requiresLimit"
+	| "entries"
+	| "outdatedClient"
 >;
+
+/** Claude reports zero resets to a client version it no longer accepts. */
+function refusedClient(
+	status: Record<string, unknown>,
+): ClaudeResets | undefined {
+	if (status.eligible === false && status.ineligible_reason === "cli_version")
+		return { availableCount: 0, entries: [], outdatedClient: true };
+}
 
 function claudeHeaders(access: string): Record<string, string> {
 	return {
@@ -519,6 +531,8 @@ export function parseClaudeSavedResets(
 	if (value === null) return { availableCount: 0, entries: [] };
 	const status = record(value);
 	if (typeof status.eligible !== "boolean") return;
+	const refused = refusedClient(status);
+	if (refused) return refused;
 	const cooldown = timestamp(status.cooldown_until);
 	const cooling = cooldown > now;
 	const next =
@@ -582,6 +596,8 @@ export function parseClaudeSessionReset(
 	if (value === null) return { availableCount: 0, entries: [] };
 	const status = record(value);
 	if (typeof status.eligible !== "boolean") return;
+	const refused = refusedClient(status);
+	if (refused) return refused;
 	if (!status.eligible || status.arm !== "reset")
 		return { availableCount: 0, entries: [] };
 	const available = status.available === true;

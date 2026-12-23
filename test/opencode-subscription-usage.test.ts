@@ -728,6 +728,10 @@ describe("Claude limit resets", () => {
 			availableAt: Date.UTC(2026, 11, 2),
 			requiresLimit: true,
 		});
+		const refused = { eligible: false, ineligible_reason: "cli_version" };
+		const outdated = { availableCount: 0, entries: [], outdatedClient: true };
+		expect(parseClaudeSavedResets(refused, now)).toEqual(outdated);
+		expect(parseClaudeSessionReset(refused, now)).toEqual(outdated);
 		expect(parseClaudeSavedResets(null, now)).toEqual({
 			availableCount: 0,
 			entries: [],

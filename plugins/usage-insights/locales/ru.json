@@ -32,6 +32,7 @@
 	"Server disconnected": "нет подключения к серверу",
 	"My usage requires server-write permission": "для My usage требуется разрешение server-write",
 	"Loading subscription quotas…": "Загрузка квот подписок…",
+	"Claude no longer accepts this client version. Update the plugin.": "Claude больше не принимает эту версию клиента. Обновите плагин.",
 	"Reset availability unknown.": "Количество сбросов неизвестно.",
 	"Resets: {{n}} available": "Доступно сбросов: {{n}}",
 	"Expires {{date}}": "Действует до {{date}}",

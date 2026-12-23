@@ -32,6 +32,7 @@
 	"Server disconnected": "Server disconnected",
 	"My usage requires server-write permission": "My usage requires server-write permission",
 	"Loading subscription quotas…": "Loading subscription quotas…",
+	"Claude no longer accepts this client version. Update the plugin.": "Claude no longer accepts this client version. Update the plugin.",
 	"Reset availability unknown.": "Reset availability unknown.",
 	"Resets: {{n}} available": "Resets: {{n}} available",
 	"Expires {{date}}": "Expires {{date}}",

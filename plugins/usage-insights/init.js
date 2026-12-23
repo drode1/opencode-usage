@@ -886,6 +886,21 @@ module.exports = plugin.defineWindow((ctx) => {
 					);
 					return rows;
 				}
+				if (credits.outdatedClient) {
+					rows.push(
+						usageRow(
+							tr("Rate Limit Resets"),
+							tr("Reset availability unknown."),
+						),
+						ui.text(
+							tr(
+								"Claude no longer accepts this client version. Update the plugin.",
+							),
+							{ size: 12, color: "text-weak" },
+						),
+					);
+					return rows;
+				}
 				rows.push(
 					usageRow(
 						tr("Rate Limit Resets"),
