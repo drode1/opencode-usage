@@ -13,6 +13,8 @@ Usage without an account ID appears separately for providers with subscriptions.
 
 For up to five minutes, the window reuses up to four small scans (4096 aggregate rows total) and one larger session list (up to 25,000 rows). Changing the period replaces the large list. The window discards the snapshot when the server, directory, project, session, local day or UTC offset changes, or when it detects a different set of subscription accounts. No message bodies are cached.
 
+The server plugin keeps the numbers it extracts from message records in its own `usage-cache.db` beside `opencode.db` (mode 0600), so later scans parse only new and changed records. It holds record and session IDs, connection IDs, model names, token counts and cost, but no message text. `opencode.db` is only read and remains the source of the totals, so deleted sessions still drop out of them. The file can be deleted at any time; a damaged one is removed and rebuilt.
+
 For an optional estimate, place `usage-estimate.json` beside `opencode.db` with `providerID`, `first` and `second` (connection IDs), `percent` (1–99 for the first account), `from` (inclusive) and `to` (exclusive) in Unix milliseconds. Only unassigned usage in this window is split, and only when both subscriptions are visible. Cards include the allocated amounts without a percentage note. To revert, remove the file and reopen the panel after the cache expires. The database stays unchanged.
 
 ## Contents

@@ -6,9 +6,18 @@ import {
 	statSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { Plugin } from "@opencode/plugin";
+import {
+	CACHE_FILE,
+	type CacheRow,
+	corrupt,
+	discard,
+	openCache,
+	prune,
+	saveRows,
+} from "./usage-history-cache.ts";
 import type { HistoryInput, HistoryPage } from "./usage-history-rpc.js";
 
 const MAX_RECORD = 2 * 1024 * 1024;
@@ -18,6 +27,9 @@ const MAX_SESSIONS = 256;
 // round trip; 256 made a 30-day Activity scan of 36k messages take 142 pages. The byte budget (MAX_BYTES)
 // and the row limits still bound a page; only usage rows of assistant messages are read in full.
 export const MAX_MESSAGES = 1024;
+// Cached records need no JSON parsing, so a page can walk many more of them.
+// MAX_MESSAGES still bounds how many a page parses.
+export const MAX_CACHED = 16 * MAX_MESSAGES;
 const MAX_ROWS = 64;
 const SESSION_ROWS = 160;
 const MAX_ID = 128;
@@ -142,28 +154,70 @@ export async function historyPage(
 			throw Error();
 		const { DatabaseSync } = await import("node:sqlite");
 		signal.throwIfAborted();
-		const db = new DatabaseSync(databaseFile(ctx.app), {
+		const file = databaseFile(ctx.app);
+		return cachedPage(
+			DatabaseSync,
+			file,
+			join(dirname(file), CACHE_FILE),
+			anchor,
+			input,
+			signal,
+			input.days ? loadEstimate() : undefined,
+		);
+	} catch {
+		signal.throwIfAborted();
+		return { status: "unavailable", sessions: [], accounts: [] };
+	}
+}
+
+/** A page from opencode.db, sped up by our cache whenever that works. */
+export function cachedPage(
+	Database: typeof DatabaseSync,
+	source: string,
+	cacheFile: string,
+	anchor: Anchor,
+	input: HistoryInput,
+	signal: AbortSignal,
+	rule?: Estimate,
+): HistoryPage {
+	function read(cache?: DatabaseSync) {
+		const db = new Database(source, {
 			readOnly: true,
 			allowExtension: false,
 			timeout: 50,
 		});
 		try {
-			db.exec(
-				"PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA cache_size=-1024; BEGIN",
-			);
-			return readPage(
-				db,
-				anchor,
-				input,
-				signal,
-				input.days ? loadEstimate() : undefined,
-			);
+			db.exec("PRAGMA trusted_schema=OFF; PRAGMA cache_size=-1024");
+			// Attached through the read-only connection, so also read-only.
+			if (cache) db.prepare("ATTACH ? AS usage_cache").run(cacheFile);
+			db.exec("PRAGMA query_only=ON; BEGIN");
+			const misses: CacheRow[] | undefined = cache ? [] : undefined;
+			const page = readPage(db, anchor, input, signal, rule, misses);
+			if (cache && input.days && !input.cursor) attempt(() => prune(db, cache));
+			return { page, misses };
 		} finally {
 			db.close();
 		}
-	} catch {
-		signal.throwIfAborted();
-		return { status: "unavailable", sessions: [], accounts: [] };
+	}
+	// A busy, unwritable or damaged cache must never cost the answer. Damage
+	// removes the file; the next scan rebuilds it from opencode.db.
+	function attempt<T>(work: () => T): T | undefined {
+		try {
+			return work();
+		} catch (error) {
+			signal.throwIfAborted();
+			if (corrupt(error)) attempt(() => discard(cacheFile));
+		}
+	}
+	const cache = attempt(() => openCache(Database, cacheFile));
+	try {
+		const cached = cache && attempt(() => read(cache));
+		if (!cached) return read().page;
+		const { page, misses } = cached;
+		if (misses) attempt(() => saveRows(cache, misses));
+		return page;
+	} finally {
+		cache?.close();
 	}
 }
 
@@ -197,6 +251,8 @@ export function readPage(
 	input: HistoryInput,
 	signal: AbortSignal,
 	rule?: Estimate,
+	// Given when `usage_cache` is attached; collects the records to add to it.
+	misses?: CacheRow[],
 ): HistoryPage {
 	signal.throwIfAborted();
 	const { from, to, days } = input;
@@ -231,9 +287,19 @@ export function readPage(
 		fork_session_id IS NOT NULL AS fork${totalsColumns}
 		FROM session_v2 WHERE rowid <= ? ${days ? "" : "AND project_id=?"}
 		ORDER BY rowid DESC LIMIT ${sessionLimit}`);
-	const messages =
-		db.prepare(`SELECT seq, substr(type,1,16) AS type, time_created AS created, octet_length(data) AS bytes
-		FROM session_message WHERE session_id=? AND seq>? ORDER BY seq LIMIT ?`);
+	const messages = db.prepare(
+		misses
+			? `SELECT m.seq, substr(m.type,1,16) AS type, m.time_created AS created,
+		octet_length(m.data) AS bytes, m.id, m.time_updated AS changed,
+		c.seq IS NOT NULL AS hit, c.metrics
+		FROM main.session_message m LEFT JOIN usage_cache.usage c
+		ON c.session_id=m.session_id AND c.seq=m.seq AND c.id=m.id
+		AND c.updated=m.time_updated AND c.bytes=octet_length(m.data)
+		WHERE m.session_id=? AND m.seq>? ORDER BY m.seq LIMIT ?`
+			: `SELECT seq, substr(type,1,16) AS type, time_created AS created, octet_length(data) AS bytes
+		FROM session_message WHERE session_id=? AND seq>? ORDER BY seq LIMIT ?`,
+	);
+	const cap = misses ? MAX_CACHED : MAX_MESSAGES;
 	const usage =
 		db.prepare(`SELECT CASE WHEN octet_length(data)<=${MAX_RECORD} THEN CASE WHEN json_valid(data)
 		THEN CASE WHEN octet_length(${fields})<=2048 THEN ${fields} END END END AS metrics
@@ -261,6 +327,7 @@ export function readPage(
 	}
 	let bytes = 0;
 	let count = 0;
+	let parsed = 0;
 	let replyBytes = 0;
 	let row = input.cursor?.row ?? Number.MAX_SAFE_INTEGER;
 	let seq = input.cursor?.seq ?? -1;
@@ -349,14 +416,16 @@ export function readPage(
 			);
 			continue;
 		}
-		if (count >= MAX_MESSAGES) return result(true);
-		const remaining = MAX_MESSAGES - count;
-		const batch = messages.all(session.id, seq, remaining);
-		for (const m of batch) {
+		if (count >= cap) return result(true);
+		const remaining = cap - count;
+		let walked = 0;
+		// Iterate: a page often ends on the reply limit long before the batch does.
+		for (const m of messages.iterate(session.id, seq, remaining)) {
 			signal.throwIfAborted();
 			const prior = seq;
 			seq = Number(m.seq);
 			count++;
+			walked++;
 			if (
 				(m.type !== "assistant" && m.type !== "compaction") ||
 				(session.fork && Number(m.created) < created) ||
@@ -368,12 +437,24 @@ export function readPage(
 				partial = true;
 				continue;
 			}
-			if (bytes + size > MAX_BYTES) {
-				seq = prior;
-				return result(true);
+			let raw: unknown = m.metrics;
+			if (!m.hit) {
+				if (bytes + size > MAX_BYTES || parsed >= MAX_MESSAGES) {
+					seq = prior;
+					return result(true);
+				}
+				bytes += size;
+				parsed++;
+				raw = usage.get(session.id, seq)?.metrics;
+				misses?.push([
+					session.id,
+					seq,
+					String(m.id),
+					Number(m.changed),
+					size,
+					typeof raw === "string" ? raw : null,
+				]);
 			}
-			bytes += size;
-			const raw = usage.get(session.id, seq)?.metrics;
 			if (typeof raw !== "string") {
 				partial = true;
 				continue;
@@ -468,7 +549,7 @@ export function readPage(
 			group.read = sum(group.read, cached);
 			group.write = sum(group.write, written);
 		}
-		if (batch.length === remaining) return result(true);
+		if (walked === remaining) return result(true);
 	}
 	row--;
 	seq = -1;

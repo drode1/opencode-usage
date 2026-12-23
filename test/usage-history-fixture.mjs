@@ -51,7 +51,7 @@ export async function measure(mode) {
 			},
 		);
 		assert.equal(await digest(file), before);
-		assert.deepEqual(readdirSync(dir), ["opencode.db"]);
+		assert.deepEqual(readdirSync(dir), ["opencode.db", "usage-cache.db"]);
 		console.log("Synthetic database unchanged (SHA-256), no sidecars");
 	} finally {
 		rmSync(root, { recursive: true, force: true });
@@ -88,7 +88,8 @@ function generate(db) {
  time_created INTEGER,time_updated INTEGER,time_archived INTEGER,fork_session_id TEXT,cost REAL,
  tokens_input INTEGER,tokens_output INTEGER,tokens_reasoning INTEGER,tokens_cache_read INTEGER,tokens_cache_write INTEGER,metadata TEXT);
  CREATE INDEX session_v2_project_idx ON session_v2(project_id);
- CREATE TABLE session_message(session_id TEXT,seq INTEGER,type TEXT,time_created INTEGER,data TEXT,PRIMARY KEY(session_id,seq));
+ CREATE TABLE session_message(session_id TEXT,seq INTEGER,type TEXT,time_created INTEGER,data TEXT,
+ id TEXT DEFAULT (hex(randomblob(16))),time_updated INTEGER DEFAULT 1,PRIMARY KEY(session_id,seq));
  CREATE INDEX session_message_time ON session_message(session_id,time_created);
  CREATE TABLE session_part(data TEXT);
  INSERT INTO session_part VALUES (printf('%.*c',33554432,'x'));`);
@@ -113,7 +114,7 @@ function generate(db) {
 		38295,
 	);
 	const other = db.prepare(
-		"INSERT INTO session_message VALUES (?,0,'assistant',?,?)",
+		"INSERT INTO session_message (session_id,seq,type,time_created,data) VALUES (?,0,'assistant',?,?)",
 	);
 	for (let i = 0; i < sessions; i++) {
 		const id = `s${i}`;
@@ -133,7 +134,9 @@ function generate(db) {
 				JSON.stringify({ tokens, model, credentialID: "test", cost: i / 1024 }),
 			);
 	}
-	const add = db.prepare("INSERT INTO session_message VALUES ('s0',?,?,?,?)");
+	const add = db.prepare(
+		"INSERT INTO session_message (session_id,seq,type,time_created,data) VALUES ('s0',?,?,?,?)",
+	);
 	let seq = 0;
 	function message(type, row) {
 		const price = seq / 1024;
