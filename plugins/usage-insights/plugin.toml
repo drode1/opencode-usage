@@ -1,6 +1,6 @@
 id = "usage-insights"
 name = "Usage"
-version = "0.14.27"
+version = "0.14.28"
 contract = "1.19"
 capabilities = ["server-write"]
 entry = "init.js"
