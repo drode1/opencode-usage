@@ -207,7 +207,7 @@ it("groups by provider, credential, model, reported price and exact local day ac
 	});
 	message("root", "compaction", days[13], { status: "completed" });
 	const [page] = scan({ ...input, days });
-	expect(page.status).toBe("partial");
+	expect(page.status).toBe("ok");
 	expect(page.sessions).toEqual([]);
 	expect(
 		page.accounts.map((a) => [
@@ -228,7 +228,7 @@ it("groups by provider, credential, model, reported price and exact local day ac
 		["cursor", "a", 13, 10, 5, 3, 2, 1],
 		["openai", "", 13, 10, 5, 3, 2, 1],
 	]);
-	expect(scan()[0].status).toBe("partial");
+	expect(scan()[0].status).toBe("ok");
 	db.close();
 });
 
@@ -268,6 +268,27 @@ it("preserves only known fields of assistant, compaction and lifetime totals", (
 		[undefined, undefined, undefined, undefined, 2],
 		[3, 2, undefined, 5, undefined],
 	]);
+	db.close();
+});
+
+it("keeps a page complete for records without usage or a credential", () => {
+	const { db, message, scan } = fixture();
+	message("root", "assistant", now - 1, {
+		...fields,
+		tokens: undefined,
+		cost: undefined,
+		finish: "error",
+	});
+	message("root", "compaction", now - 1, { status: "failed" });
+	message("root", "assistant", now - 1, {
+		...fields,
+		credentialID: undefined,
+	});
+	for (const request of [input, { ...input, days }]) {
+		const [page] = scan(request);
+		expect(page.status).toBe("ok");
+		expect([...page.sessions, ...page.accounts]).toHaveLength(1);
+	}
 	db.close();
 });
 

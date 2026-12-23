@@ -404,6 +404,10 @@ export function readPage(
 				continue;
 			}
 			if (at < from || at >= to) continue;
+			// Failed, interrupted and imported replies may record no usage at
+			// all. There is nothing to add, so they do not make a page partial.
+			if ([price, inp, out, reason, read, write].every((v) => v === null))
+				continue;
 			const cost = amount(price, true);
 			const inputTokens = amount(inp);
 			const output = sum(amount(out), amount(reason));
@@ -425,7 +429,6 @@ export function readPage(
 				at < rule.to
 					? { first: rule.first, second: rule.second, percent: rule.percent }
 					: undefined;
-			if (!credentialID && !estimate) partial = true;
 			if (!identifier(providerID) || !identifier(model)) {
 				partial = true;
 				continue;
