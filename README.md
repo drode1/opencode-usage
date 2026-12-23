@@ -7,7 +7,7 @@
 
 > **Disclaimer.** This is an independent plugin. It is not affiliated with, endorsed by or maintained by the OpenCode project or Anomaly.
 
-A usage plugin for OpenCode: the **My usage** window in Rune Desktop and a server RPC with subscription quotas for Cursor, Codex, Claude and OpenCode. Go and Console limits are read per connection without changing the active workspace. Release tags `vX.Y.Z` point to a commit with the built `dist/` (`usage.wasm`).
+A usage plugin for OpenCode: the **Usage** window in Rune Desktop and a server RPC with subscription quotas for Cursor, Codex, Claude and OpenCode. Go and Console limits are read per connection without changing the active workspace. Release tags `vX.Y.Z` point to a commit with the built `dist/` (`usage.wasm`).
 
 Usage without an account ID appears separately for providers with subscriptions. **Refresh** retries a failed load once loading stops. A completed scan with incomplete data keeps its known totals. A failed or unfinished request with no tokens and no cost does not mark the data as incomplete. A successful reply without usage, such as an imported one, does.
 
@@ -23,7 +23,7 @@ For an optional estimate, place `usage-estimate.json` beside `opencode.db` with 
 
 ## Install
 
-**Rune, My usage.** The package exports `plugins/usage-insights/plugin.toml` as `./gui-experimental`. Skip manual installation if the Git package is active. Manual installation: Download `usage-insights-rune-plugin-vX.Y.Z.zip` from [Releases](https://github.com/drode1/opencode-usage/releases) or take `plugins/usage-insights` from the tag, and copy the whole folder to `<data>/plugins/usage-insights`. On macOS `<data>` is `~/Library/Application Support/rune-opencode`. Allow the plugin on first start and grant `server-write`: Rune needs it for RPC calls over POST. Spending a rate limit reset (Codex or Claude) still asks for its own confirmation. Each limit shows the date its window ends and the time left until then.
+**Rune, Usage.** The package exports `plugins/usage-insights/plugin.toml` as `./gui-experimental`. Skip manual installation if the Git package is active. Manual installation: Download `usage-insights-rune-plugin-vX.Y.Z.zip` from [Releases](https://github.com/drode1/opencode-usage/releases) or take `plugins/usage-insights` from the tag, and copy the whole folder to `<data>/plugins/usage-insights`. On macOS `<data>` is `~/Library/Application Support/rune-opencode`. Allow the plugin on first start and grant `server-write`: Rune needs it for RPC calls over POST. Spending a rate limit reset (Codex or Claude) still asks for its own confirmation. Each limit shows the date its window ends and the time left until then.
 
 **Server package.** Pin an exact tag in `opencode.json`, then restart OpenCode:
 

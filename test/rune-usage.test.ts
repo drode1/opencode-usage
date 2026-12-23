@@ -2307,3 +2307,17 @@ it("показывает сбросы любого провайдера, кот�
 	]);
 	expect(dialogs).toEqual(["Apply Anthropic reset?", "Anthropic reset"]);
 });
+
+it("shows the extension as Usage in the manifest and both locales", () => {
+	const manifest = readFileSync("plugins/usage-insights/plugin.toml", "utf8");
+	expect(manifest).toContain('name = "Usage"\n');
+	expect(manifest).toContain(
+		'description = "Project and session usage, provider limits"\n',
+	);
+	for (const locale of ["en", "ru"]) {
+		const strings = JSON.parse(
+			readFileSync(`plugins/usage-insights/locales/${locale}.json`, "utf8"),
+		);
+		expect(strings["My usage"]).toBe("Usage");
+	}
+});
