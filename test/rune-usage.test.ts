@@ -1220,11 +1220,11 @@ it("ограничивает повтор квот и скрывает соде�
 		},
 	});
 	await draw();
-	while (timers.length && retries < 10) {
+	while (timers.length && retries < 30) {
 		await timers.shift()?.();
 		await new Promise((resolve) => setImmediate(resolve));
 	}
-	expect(retries).toBe(4);
+	expect(retries).toBe(16);
 	const text = textValues(await draw()).join(" ");
 	expect(text).toContain("HTTP 400 (rpc.unavailable)");
 	expect(text).not.toContain("private");

@@ -170,8 +170,8 @@ module.exports = plugin.defineWindow((ctx) => {
 			return subscriptions;
 		const entry = { key, at: now, rows: undefined, error: "" };
 		subscriptions = entry;
-		// A cold server answers rpc.unavailable until the location's plugins have started.
-		let coldRetries = 3;
+		// A cold server answers rpc.unavailable until the location's plugins have started, up to about 12 s.
+		let coldRetries = 15;
 		function load(retry) {
 			if (subscriptions !== entry) return;
 			let request;
