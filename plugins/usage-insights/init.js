@@ -120,6 +120,26 @@ function tokenCount(t) {
 	return t.input + t.output + t.reasoning + t.cache.read + t.cache.write;
 }
 
+// The Cursor provider pauses before it tries an overloaded Cursor again; without
+// this the chat only looks stuck. Every location sends the event, so show it once.
+function watchCursorRetries(ctx, server, tr) {
+	const shown = new Map();
+	server
+		.OnEvent?.("rpc.cursor.usage.retry", { server: "local" })
+		.Connect((event) => {
+			const seconds = event?.data?.seconds;
+			if (!(seconds > 0)) return;
+			const key = event.data.sessionID ?? "";
+			const now = Date.now();
+			if (now - (shown.get(key) ?? 0) < 2000) return;
+			shown.set(key, now);
+			ctx.GetService("Toast").Show({
+				title: tr("Cursor is busy, retrying in {{seconds}} s", { seconds }),
+				duration: seconds,
+			});
+		});
+}
+
 module.exports = plugin.defineWindow((ctx) => {
 	const server = ctx.GetService("Server");
 	const servers = ctx.GetService("Servers");
@@ -128,6 +148,7 @@ module.exports = plugin.defineWindow((ctx) => {
 	const system = ctx.GetService("System");
 	const i18n = ctx.GetService("I18n");
 	const tr = (key, args) => i18n.T(key, args);
+	watchCursorRetries(ctx, server, tr);
 	const {
 		calendarView,
 		cardRows,

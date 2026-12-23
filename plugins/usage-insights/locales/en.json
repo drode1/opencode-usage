@@ -1,4 +1,5 @@
 {
+	"Cursor is busy, retrying in {{seconds}} s": "Cursor is busy, retrying in {{seconds}} s",
 	"panelDescription": "Spending, activity and provider limits",
 	"Unattributed": "Unattributed",
 	"Providers": "Providers",
