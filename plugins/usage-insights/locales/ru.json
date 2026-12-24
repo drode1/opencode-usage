@@ -1,4 +1,6 @@
 {
+	"Showing earlier data. Updating…": "Показаны прежние данные. Обновление…",
+	"Could not update. Showing earlier data.": "Не удалось обновить. Показаны прежние данные.",
 	"Cursor is busy, retrying in {{seconds}} s": "Cursor перегружен, повтор через {{seconds}} с",
 	"panelDescription": "Расходы, активность и лимиты провайдеров",
 	"Unattributed": "Без привязки к аккаунту",

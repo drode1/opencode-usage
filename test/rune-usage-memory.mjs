@@ -305,6 +305,11 @@ for (let i = 0; i < 6; i++) {
 	const beforeProviders = loads;
 	const stopProviders = timer(warm ? "warmProviders" : "providers");
 	draw();
+	if (warm) {
+		// A reopened panel shows the previous totals before it asks again.
+		assert(cells.some((c) => c.includes("$267357.0762 · 936K tokens")));
+		assert(cells.includes("Showing earlier data. Updating…"));
+	}
 	await settle();
 	draw();
 	await settle();

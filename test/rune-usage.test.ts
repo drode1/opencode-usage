@@ -503,7 +503,7 @@ it("зарегистрированная панель читает истори�
 	expect(cells).toContain("Quota not available");
 	buttons.get("Providers")?.();
 	for (const [state, text] of [
-		["error", "Could not load OpenCode limits."],
+		["error", "Could not update. Showing earlier data."],
 		["empty", "No Go or Console quota data available."],
 		["signed-out", "No Go or Console quota data available."],
 	]) {
@@ -583,10 +583,13 @@ it("зарегистрированная панель читает истори�
 	render(view, props);
 	expect(cells).not.toContain(firstDay?.help);
 	available = false;
+	cells.length = 0;
 	render(view, props);
+	// The last full answer stays, and the panel says it is not current.
 	expect(boxes.filter((b) => b.help).at(-1)?.help).toBe(
-		"01.03.2024\nmodel steps unavailable",
+		"01.03.2024\n10 model steps",
 	);
+	expect(cells.join(" ")).toContain("earlier data");
 	await buttons.get("Use reset")?.();
 	expect(calls).toHaveLength(0);
 	confirm = true;
@@ -793,6 +796,137 @@ function openaiAccount(
 	};
 }
 
+it("shows the previous result at once on reopen and refreshes it in the background", async () => {
+	let resources: "loading" | "error" | undefined;
+	let slow = false;
+	const release: Array<() => void> = [];
+	const answer = <T>(value: T) =>
+		slow
+			? new Promise<T>((resolve) => release.push(() => resolve(value)))
+			: value;
+	let used = 40;
+	let tokens = 17;
+	let now = Date.UTC(2026, 11, 10, 12);
+	const { draw, close } = createRuneProviders({
+		clock: () => now,
+		quotas: [],
+		resources: () => resources,
+		quotaRpc: async () =>
+			answer({
+				ok: true,
+				json: {
+					output: [
+						openaiAccount("one", "conn-a", "a", [
+							quotaRow("Codex", used, Date.UTC(2026, 11, 11)),
+						]),
+					],
+				},
+			}),
+		history: () =>
+			answer({
+				ok: true,
+				json: {
+					output: {
+						status: "partial",
+						sessions: [],
+						accounts: [
+							{
+								providerID: "openai",
+								credentialID: "conn-a",
+								model: "gpt",
+								day: 13,
+								input: tokens,
+								cost: 2,
+							},
+						],
+					},
+				},
+			}),
+	});
+	const banner = "Showing earlier data. Updating…";
+	await draw();
+	const first = textValues(await draw());
+	expect(first).not.toContain(banner);
+	expect(first).toContain("$2.00 · 17 tokens");
+	close();
+	// Older than the five minutes for which a history scan is reused.
+	now += 301000;
+	slow = true;
+	resources = "loading";
+	used = 55;
+	tokens = 23;
+	const held = textValues(await draw());
+	expect(held).toContain(banner);
+	expect(held).toContain("Codex · 40% used");
+	expect(held).toContain("$2.00 · 17 tokens");
+	expect(held.join(" ")).toContain("Partial usage.");
+	expect(held).not.toContain("Loading subscription quotas…");
+	slow = false;
+	resources = undefined;
+	for (const resolve of release.splice(0)) resolve();
+	await draw();
+	const fresh = textValues(await draw());
+	expect(fresh).not.toContain(banner);
+	expect(fresh).toContain("Codex · 55% used");
+	expect(fresh).toContain("$2.00 · 23 tokens");
+});
+
+it("keeps the previous result and says so when the background refresh fails", async () => {
+	let broken = false;
+	let now = Date.UTC(2026, 11, 10, 12);
+	const { draw, close } = createRuneProviders({
+		clock: () => now,
+		quotas: [],
+		quotaRpc: async () =>
+			broken
+				? { ok: false, status: 403 }
+				: {
+						ok: true,
+						json: {
+							output: [
+								openaiAccount("one", "conn-a", "a", [
+									quotaRow("Codex", 40, Date.UTC(2026, 11, 11)),
+								]),
+							],
+						},
+					},
+		history: () =>
+			broken
+				? { ok: false, status: 403 }
+				: {
+						ok: true,
+						json: {
+							output: {
+								status: "ok",
+								sessions: [],
+								accounts: [
+									{
+										providerID: "openai",
+										credentialID: "conn-a",
+										model: "gpt",
+										day: 13,
+										input: 17,
+										cost: 2,
+									},
+								],
+							},
+						},
+					},
+	});
+	await draw();
+	await draw();
+	close();
+	now += 301000;
+	broken = true;
+	await draw();
+	const text = textValues(await draw());
+	expect(text).toContain("Could not update. Showing earlier data.");
+	expect(text).toContain("Codex · 40% used");
+	expect(text).toContain("$2.00 · 17 tokens");
+	expect(text).toContain("Refresh");
+	expect(text.join(" ")).toContain("HTTP 403");
+});
+
 function createRuneProviders(options: {
 	limits?: unknown;
 	limitsError?: boolean;
@@ -815,6 +949,7 @@ function createRuneProviders(options: {
 	owners?: string[];
 	projectStats?: (url: URL) => unknown;
 	history?: (input: HistoryInput) => unknown;
+	resources?: () => "loading" | "error" | undefined;
 }) {
 	const session = {
 		id: "fixture-session",
@@ -929,6 +1064,8 @@ function createRuneProviders(options: {
 			},
 			EncodeUri: (value: string) => encodeURIComponent(value),
 			Resource(path: string, _rev: number, _eager: boolean, scope: unknown) {
+				const state = options.resources?.();
+				if (state) return { status: state };
 				const url = new URL(path, "https://fixture.invalid");
 				if (url.searchParams.has("project")) {
 					expect(scope).toEqual({ server: session.serverId });

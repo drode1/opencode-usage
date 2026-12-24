@@ -1,4 +1,6 @@
 {
+	"Showing earlier data. Updating…": "Showing earlier data. Updating…",
+	"Could not update. Showing earlier data.": "Could not update. Showing earlier data.",
 	"Cursor is busy, retrying in {{seconds}} s": "Cursor is busy, retrying in {{seconds}} s",
 	"panelDescription": "Spending, activity and provider limits",
 	"Unattributed": "Unattributed",
