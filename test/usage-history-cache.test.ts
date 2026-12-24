@@ -73,6 +73,29 @@ function message(sessionID = "root", data: object = fields) {
 	);
 }
 
+// One transaction: thousands of autocommit WAL writes exceed the CI timeout.
+function fill(
+	count: number,
+	sessionOf: (index: number) => string = () => "root",
+) {
+	const insert = db.prepare(
+		"INSERT INTO session_message VALUES (?,?,'assistant',?,?,?,?)",
+	);
+	db.exec("BEGIN");
+	for (let i = 0; i < count; i++) {
+		const seq = serial++;
+		insert.run(
+			`m${seq}`,
+			sessionOf(i),
+			seq,
+			now - 1000,
+			now - 1000,
+			JSON.stringify(fields),
+		);
+	}
+	db.exec("COMMIT");
+}
+
 function scan(path = cache, request: Partial<HistoryInput> = { days }) {
 	const pages: HistoryPage[] = [];
 	let cursor: HistoryInput["cursor"];
@@ -111,7 +134,7 @@ function rows() {
 
 it("matches the direct scan cold, warm and after new, rewritten and deleted records", () => {
 	session("other");
-	for (let i = 0; i < 2 * MAX_MESSAGES; i++) message(i % 2 ? "other" : "root");
+	fill(2 * MAX_MESSAGES, (i) => (i % 2 ? "other" : "root"));
 	for (const request of [{ days }, {}]) {
 		const cold = scan(cache, request);
 		const warm = scan(cache, request);
@@ -130,7 +153,7 @@ it("matches the direct scan cold, warm and after new, rewritten and deleted reco
 });
 
 it("walks cached records without spending the parse budget", () => {
-	for (let i = 0; i < 3 * MAX_MESSAGES; i++) message();
+	fill(3 * MAX_MESSAGES);
 	expect(scan().pages).toBe(3);
 	expect(scan().pages).toBe(1);
 });
