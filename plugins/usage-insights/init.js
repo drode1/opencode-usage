@@ -3,6 +3,8 @@ const ui = require("@opencode/ui");
 const { localizedViews } = require("./view");
 
 const tabs = ["Providers", "Sessions", "Activity"];
+// Grok Bot reports no tokens or cost, so its cards count replies instead.
+const GROK = "grok-bot";
 const { calendar, localDay, activityRanges } = require("./activity");
 
 // One scan per window. Rune returns both text and json even for an async
@@ -650,6 +652,8 @@ module.exports = plugin.defineWindow((ctx) => {
 					row.cost,
 					`${row.model.providerID}/${row.model.id}`,
 				);
+				const entry = map.get(id);
+				entry.steps = (entry.steps ?? 0) + (row.steps ?? 0);
 			}
 			function addUsage(map, id, tokens = EMPTY_TOKENS, cost, model) {
 				const entry = map.get(id) ?? {
@@ -719,6 +723,25 @@ module.exports = plugin.defineWindow((ctx) => {
 			);
 
 			const month = providerStats(midnightAt(29), snapshot);
+			function weakText(text) {
+				return ui.text(tr(text), { size: 12, color: "text-weak" });
+			}
+			// Replies are model steps in OpenCode chats, for all accounts together.
+			function replyRows() {
+				const steps = (map) => map.get(GROK)?.steps ?? 0;
+				const replies = (map) =>
+					map ? tr("Replies: {{n}}", { n: count(steps(map)) }) : "—";
+				return [
+					usageRow(tr("Today"), replies(trend[13])),
+					usageRow(tr("Yesterday"), replies(trend[12])),
+					usageRow(
+						tr("Usage Trend"),
+						trend.every(Boolean) ? sparkline(trend.map(steps)) : "—",
+					),
+					usageRow(tr("Last 30 Days"), replies(month)),
+					weakText("Grok Bot reports no tokens or cost."),
+				];
+			}
 			function credentialStats() {
 				const days = Array.from({ length: 14 }, (_, i) => midnightAt(13 - i));
 				const entry = history(owner, directory, session, midnightAt(29), days);
@@ -788,7 +811,10 @@ module.exports = plugin.defineWindow((ctx) => {
 				};
 			});
 			const attributed =
-				owner && directory && session && accounts.some((a) => a.connectionId)
+				owner &&
+				directory &&
+				session &&
+				accounts.some((a) => a.connectionId && a.providerID !== GROK)
 					? credentialStats()
 					: null;
 			function value(map, ids) {
@@ -944,6 +970,7 @@ module.exports = plugin.defineWindow((ctx) => {
 				if (account.providerID === "opencode-go") return "OpenCode Go";
 				if (account.providerID === "opencode") return "OpenCode Console";
 				if (account.providerID === "openai") return "OpenAI (Codex)";
+				if (account.providerID === GROK) return "Grok Bot";
 				return account.providerID === "anthropic" ? "Anthropic" : "Cursor";
 			}
 			function accountTitle(account, duplicate, ordinal) {
@@ -980,6 +1007,11 @@ module.exports = plugin.defineWindow((ctx) => {
 					: account.providerID === "openai";
 			}
 			function accountRows(account) {
+				if (account.providerID === GROK)
+					return [
+						...replyRows(),
+						weakText("Limits are for the whole Grok Build account."),
+					];
 				const rows =
 					account.connectionId &&
 					attributed &&
@@ -1228,7 +1260,9 @@ module.exports = plugin.defineWindow((ctx) => {
 							[],
 							[
 								usageRow(tr("Quota not available"), "—"),
-								...usageRows([provider.id]),
+								...(provider.id === GROK
+									? replyRows()
+									: usageRows([provider.id])),
 							],
 						),
 					);

@@ -796,6 +796,55 @@ function openaiAccount(
 	};
 }
 
+const grokStats = ["work", "home"].map((id, index) => ({
+	model: { providerID: "grok-bot", id },
+	tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+	cost: 0,
+	steps: index + 3,
+}));
+
+it("shows Grok Bot account limits with reply counts instead of tokens", async () => {
+	const historyCalls: HistoryInput[] = [];
+	const { draw } = createRuneProviders({
+		statsModels: grokStats,
+		historyCalls,
+		quotas: [
+			{
+				providerID: "grok-bot",
+				account: "grok-user",
+				connectionId: "conn-grok",
+				rows: [quotaRow("Cursor Models", 40, Date.UTC(2026, 11, 31))],
+			},
+		],
+	});
+	const [card] = cards(await draw());
+	expect(firstText(card)).toBe("Grok Bot · grok-user");
+	expect(bars(card)).toEqual(["Cursor Models · 40% used"]);
+	const values = textValues(card);
+	expect(values).toContain("Replies: 7");
+	expect(values).toContain("Grok Bot reports no tokens or cost.");
+	expect(values).toContain("Limits are for the whole Grok Build account.");
+	expect(values.some((value) => value.includes("tokens ·"))).toBe(false);
+	expect(historyCalls).toEqual([]);
+});
+
+it.each(["en", "ru"])(
+	"counts Grok Bot replies without a quota on language %s",
+	async (language) => {
+		const { draw } = createRuneProviders({
+			language: language as "en" | "ru",
+			statsModels: grokStats,
+			quotas: [],
+			connected: [{ id: "grok-bot", name: "Grok Bot" }],
+		});
+		const [card] = cards(await draw());
+		expect(firstText(card)).toBe("Grok Bot");
+		expect(textValues(card)).toContain(
+			language === "en" ? "Replies: 7" : "Ответов: 7",
+		);
+	},
+);
+
 it("shows the previous result at once on reopen and refreshes it in the background", async () => {
 	let resources: "loading" | "error" | undefined;
 	let slow = false;
@@ -979,6 +1028,10 @@ function createRuneProviders(options: {
 	projectStats?: (url: URL) => unknown;
 	history?: (input: HistoryInput) => unknown;
 	resources?: () => "loading" | "error" | undefined;
+	/** Connected providers as `/api/provider` and `/api/integration` list them. */
+	connected?: { id: string; name: string }[];
+	/** Extra rows of `/api/experimental/session/stats`. */
+	statsModels?: unknown[];
 }) {
 	const session = {
 		id: "fixture-session",
@@ -1112,9 +1165,25 @@ function createRuneProviders(options: {
 					throw Error("raw history");
 				}
 				if (url.pathname === "/api/provider")
-					return { status: "ready", json: { data: [] } };
+					return {
+						status: "ready",
+						json: {
+							data: (options.connected ?? []).map((provider) => ({
+								...provider,
+								integrationID: provider.id,
+							})),
+						},
+					};
 				if (url.pathname === "/api/integration")
-					return { status: "ready", json: { data: [] } };
+					return {
+						status: "ready",
+						json: {
+							data: (options.connected ?? []).map(({ id }) => ({
+								id,
+								connections: [{ type: "credential", id: `conn-${id}` }],
+							})),
+						},
+					};
 				if (url.pathname === "/api/experimental/session/stats")
 					return {
 						status: "ready",
@@ -1143,6 +1212,7 @@ function createRuneProviders(options: {
 										cost: 0.1,
 										steps: 1,
 									},
+									...(options.statsModels ?? []),
 								],
 							},
 						},

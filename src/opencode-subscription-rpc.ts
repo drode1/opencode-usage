@@ -13,6 +13,7 @@ const QuotaRow = Schema.Struct({
 
 const ProviderID = Schema.Literals([
 	"cursor",
+	"grok-bot",
 	"openai",
 	"anthropic",
 	"opencode",

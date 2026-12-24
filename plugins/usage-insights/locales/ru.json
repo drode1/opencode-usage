@@ -149,5 +149,8 @@
 	"Apply {{provider}} reset?": "Применить сброс {{provider}}?",
 	"{{provider}} reset": "Сброс {{provider}}",
 	"Next reset available: {{date}}": "Следующий сброс станет доступен: {{date}}",
-	"A reset can be used once a limit is reached.": "Сброс можно использовать, когда лимит исчерпан."
+	"A reset can be used once a limit is reached.": "Сброс можно использовать, когда лимит исчерпан.",
+	"Replies: {{n}}": "Ответов: {{n}}",
+	"Grok Bot reports no tokens or cost.": "Grok Bot не отдаёт токены и стоимость.",
+	"Limits are for the whole Grok Build account.": "Лимиты общие для всего аккаунта Grok Build."
 }

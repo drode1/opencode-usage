@@ -931,7 +931,10 @@ export async function loadSubscriptionQuotas(
 		openCodeQuotas(integration, data, signal),
 		Promise.all(
 			data.flatMap(({ id, connections }) => {
-				if (id !== "cursor" && id !== "openai" && id !== "anthropic") return [];
+				// Grok Bot signs in with a Grok Build (formerly Cursor) account, so its
+				// limits are that account's. The desktop app login has no token here.
+				if (!["cursor", "grok-bot", "openai", "anthropic"].includes(id))
+					return [];
 				return connections.map(
 					async (connection): Promise<SubscriptionQuota | undefined> => {
 						if (
@@ -951,7 +954,7 @@ export async function loadSubscriptionQuotas(
 						)
 							return;
 						const quota =
-							id === "cursor"
+							id === "cursor" || id === "grok-bot"
 								? { rows: await cursorQuotas(credential.access, signal) }
 								: id === "anthropic"
 									? await claudeQuotas(credential.access, connection.id, signal)
@@ -961,7 +964,7 @@ export async function loadSubscriptionQuotas(
 						// credential connection id and the provider account id when known:
 						// the Codex account from its token, the Claude organization.
 						return {
-							providerID: id,
+							providerID: id as SubscriptionQuota["providerID"],
 							account: connection.label,
 							connectionId: connection.id,
 							...(RESET_PROVIDERS.has(id) ? { resetSupported: true } : {}),

@@ -149,5 +149,8 @@
 	"Apply {{provider}} reset?": "Apply {{provider}} reset?",
 	"{{provider}} reset": "{{provider}} reset",
 	"Next reset available: {{date}}": "Next reset available: {{date}}",
-	"A reset can be used once a limit is reached.": "A reset can be used once a limit is reached."
+	"A reset can be used once a limit is reached.": "A reset can be used once a limit is reached.",
+	"Replies: {{n}}": "Replies: {{n}}",
+	"Grok Bot reports no tokens or cost.": "Grok Bot reports no tokens or cost.",
+	"Limits are for the whole Grok Build account.": "Limits are for the whole Grok Build account."
 }

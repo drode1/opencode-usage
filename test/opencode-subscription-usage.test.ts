@@ -920,3 +920,67 @@ describe("Claude limit resets", () => {
 		).toBe("unavailable");
 	});
 });
+
+describe("Grok Bot quotas", () => {
+	function integration(method: string) {
+		const access = `fixture.${Buffer.from(
+			JSON.stringify({ sub: "auth0|user_1" }),
+		).toString("base64url")}.fixture`;
+		return {
+			list: async () => ({
+				data: [
+					{
+						id: "grok-bot",
+						connections: [
+							{ id: "grok", label: "Grok", type: "credential", method },
+						],
+					},
+				],
+			}),
+			connection: {
+				resolve: async () => ({
+					type: "oauth",
+					access,
+					expires: Date.now() + 60000,
+				}),
+			},
+		} as unknown as Parameters<typeof loadSubscriptionQuotas>[0];
+	}
+
+	it("reads the Grok Build account limits with the browser sign-in", async () => {
+		const fetcher = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+			Response.json({
+				billingCycleEnd: "2027-01-01T00:00:00Z",
+				individualUsage: {
+					plan: { autoPercentUsed: 25, apiPercentUsed: 50 },
+				},
+			}),
+		);
+		const quotas = await loadSubscriptionQuotas(
+			integration("oauth"),
+			new AbortController().signal,
+		);
+		expect(quotas).toMatchObject([
+			{
+				providerID: "grok-bot",
+				account: "Grok",
+				connectionId: "grok",
+				rows: [{ usedPercent: 25 }, { usedPercent: 50 }],
+			},
+		]);
+		expect(fetcher.mock.calls[0]?.[0]).toBe(
+			"https://cursor.com/api/usage-summary",
+		);
+	});
+
+	it("sends nothing for the desktop app login", async () => {
+		const fetcher = vi.spyOn(globalThis, "fetch");
+		expect(
+			await loadSubscriptionQuotas(
+				integration("external"),
+				new AbortController().signal,
+			),
+		).toEqual([]);
+		expect(fetcher).not.toHaveBeenCalled();
+	});
+});
