@@ -871,6 +871,35 @@ it("shows the previous result at once on reopen and refreshes it in the backgrou
 	expect(fresh).toContain("$2.00 · 23 tokens");
 });
 
+it("keeps the accounts on screen when their quotas expire in an open panel", async () => {
+	let now = Date.UTC(2026, 11, 10, 12);
+	let slow = false;
+	const { draw } = createRuneProviders({
+		clock: () => now,
+		quotas: [],
+		quotaRpc: async () =>
+			slow
+				? new Promise(() => {})
+				: {
+						ok: true,
+						json: {
+							output: [
+								openaiAccount("one", "conn-a", "a", [
+									quotaRow("Codex", 40, Date.UTC(2026, 11, 11)),
+								]),
+							],
+						},
+					},
+	});
+	await draw();
+	slow = true;
+	now += 301000;
+	const text = textValues(await draw());
+	expect(text).toContain("Showing earlier data. Updating…");
+	expect(text).toContain("Codex · 40% used");
+	expect(text).not.toContain("Loading subscription quotas…");
+});
+
 it("keeps the previous result and says so when the background refresh fails", async () => {
 	let broken = false;
 	let now = Date.UTC(2026, 11, 10, 12);
