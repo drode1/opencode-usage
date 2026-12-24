@@ -161,6 +161,7 @@ module.exports = plugin.defineWindow((ctx) => {
 		usageCard,
 		usageRow,
 		nearestCredit,
+		firstResetExpiry,
 		duration,
 	} = localizedViews(tr);
 	function localTimestamp(at) {
@@ -182,6 +183,18 @@ module.exports = plugin.defineWindow((ctx) => {
 	let subscriptions;
 	let accountKey = "";
 	let resetPending = false;
+	let resetTimer;
+	function armResetCountdown(needed) {
+		if (resetTimer) {
+			clearTimeout(resetTimer);
+			resetTimer = undefined;
+		}
+		if (!needed) return;
+		resetTimer = setTimeout(() => {
+			resetTimer = undefined;
+			changed.Fire();
+		}, 30000);
+	}
 	function quotas(owner, directory, now) {
 		const key = JSON.stringify([owner, directory, revision]);
 		if (
@@ -426,6 +439,7 @@ module.exports = plugin.defineWindow((ctx) => {
 		const key = JSON.stringify([owner, directory]);
 		const tab = selected[key] ?? tabs[0];
 		const now = system.Now();
+		let resetTick = false;
 		const today = localDay(now, system.UtcOffset(now));
 		const stamp = JSON.stringify([
 			key,
@@ -757,6 +771,29 @@ module.exports = plugin.defineWindow((ctx) => {
 					? `${localTimestamp(at)} · ${tr("in {{time}}", { time: duration(at - now) })}`
 					: tr("Not started");
 			}
+			function resetSummary(credits) {
+				const available = tr("{{n}} available", { n: credits.availableCount });
+				const expiresAt = firstResetExpiry(credits.entries ?? [], now);
+				if (!expiresAt) return available;
+				resetTick = true;
+				const left = expiresAt - now;
+				if (left >= 172800000) return `${duration(left)} · ${available}`;
+				const text = (value, color) =>
+					ui.text(value, {
+						size: 13.2,
+						mono: true,
+						...(color ? { color } : {}),
+						minW: 0,
+						shrink: true,
+						wrap: true,
+					});
+				const red = ui.hex("#e54545");
+				return ui.row({ align: "center", gap: 6, shrink: true, minW: 0 }, [
+					ui.box({ w: 7, h: 7, radius: 4, fill: red, shrink: false }),
+					text(duration(left), red),
+					text(`· ${available}`),
+				]);
+			}
 			const hasGo = accounts.some((a) => a.providerID === "opencode-go");
 			const hasConsole = accounts.some((a) => a.providerID === "opencode");
 			if (!hasGo && limits?.go) {
@@ -922,12 +959,7 @@ module.exports = plugin.defineWindow((ctx) => {
 					);
 					return rows;
 				}
-				rows.push(
-					usageRow(
-						tr("Rate Limit Resets"),
-						tr("{{n}} available", { n: credits.availableCount }),
-					),
-				);
+				rows.push(usageRow(tr("Rate Limit Resets"), resetSummary(credits)));
 				const usable = nearestCredit(credits.entries, now);
 				for (const credit of credits.entries) {
 					const expiry = credit.expiresAt
@@ -1153,7 +1185,9 @@ module.exports = plugin.defineWindow((ctx) => {
 					(!limits?.go && !limits?.budgets?.length))
 			)
 				line(tr("No Go or Console quota data available."));
+			armResetCountdown(resetTick);
 		} else if (tab === "Sessions") {
+			armResetCountdown(false);
 			const projectScan =
 				owner && directory && project && session
 					? history(owner, directory, session, from)
@@ -1417,6 +1451,7 @@ module.exports = plugin.defineWindow((ctx) => {
 				0,
 				ui.row({ justify: "end" }, [button(tr("Refresh"), false, refresh)]),
 			);
+		if (tab !== "Providers") armResetCountdown(false);
 		return ui.col(
 			{ h: "full", minH: 0, gap: 8, pad: 12, scrollY: true },
 			nodes,
@@ -1427,6 +1462,7 @@ module.exports = plugin.defineWindow((ctx) => {
 		reopen();
 	}
 	function reopen() {
+		armResetCountdown(false);
 		cancelHistory();
 		subscriptions = undefined;
 		revision++;

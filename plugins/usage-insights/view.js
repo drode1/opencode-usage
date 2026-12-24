@@ -223,6 +223,15 @@ function localizedViews(tr) {
 		);
 	}
 
+	function firstResetExpiry(entries, now) {
+		let first = 0;
+		for (const credit of entries) {
+			if (!(credit.expiresAt > now)) continue;
+			if (!first || credit.expiresAt < first) first = credit.expiresAt;
+		}
+		return first;
+	}
+
 	function nearestCredit(entries, now) {
 		return entries
 			.filter(
@@ -338,6 +347,7 @@ function localizedViews(tr) {
 		sparkline,
 		usageRow,
 		nearestCredit,
+		firstResetExpiry,
 		cardRows,
 		usageCard,
 		calendarView,

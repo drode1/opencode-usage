@@ -668,11 +668,12 @@ it("выбирает для сброса ближайшую дату, а без 
 		module,
 		require: () => ui,
 	});
-	const { nearestCredit } = module.exports as {
+	const { nearestCredit, firstResetExpiry } = module.exports as {
 		nearestCredit: (
 			entries: { id?: string; expiresAt: number }[],
 			now: number,
 		) => { id?: string } | undefined;
+		firstResetExpiry: (entries: { expiresAt: number }[], now: number) => number;
 	};
 	expect(
 		nearestCredit(
@@ -685,6 +686,13 @@ it("выбирает для сброса ближайшую дату, а без 
 		)?.id,
 	).toBe("soon");
 	expect(nearestCredit([{ id: "expired", expiresAt: 10 }], 50)).toBeUndefined();
+	expect(
+		firstResetExpiry(
+			[{ expiresAt: 300 }, { expiresAt: 100 }, { expiresAt: 0 }],
+			50,
+		),
+	).toBe(100);
+	expect(firstResetExpiry([{ expiresAt: 10 }], 50)).toBe(0);
 });
 
 type RuneNode = {
@@ -793,6 +801,7 @@ function createRuneProviders(options: {
 	quotaRpc?: () => Promise<unknown>;
 	quotaRetry?: () => Promise<unknown>;
 	timers?: Array<() => void>;
+	resetTimers?: Array<() => void>;
 	language?: "en" | "ru";
 	now?: number;
 	clock?: () => number;
@@ -1013,6 +1022,8 @@ function createRuneProviders(options: {
 	};
 	let render: ((view: unknown, props: unknown) => RuneNode) | undefined;
 	let closePanel: (() => void) | undefined;
+	let nextTimer = 1;
+	const pendingTimers = new Map<number, { fn: () => void; ms: number }>();
 	const ctx = {
 		GetService: (name: keyof typeof services) => services[name],
 		CreateSignal: () => ({ Fire() {} }),
@@ -1038,8 +1049,23 @@ function createRuneProviders(options: {
 			require: load,
 			Intl: undefined,
 			setTimeout: (fn: () => void, ms: number) => {
-				expect(ms).toBe(1000);
-				options.timers?.push(fn);
+				const id = nextTimer++;
+				pendingTimers.set(id, { fn, ms });
+				if (ms === 30000) options.resetTimers?.push(fn);
+				else {
+					expect(ms).toBe(1000);
+					options.timers?.push(fn);
+				}
+				return id;
+			},
+			clearTimeout: (id: number) => {
+				const item = pendingTimers.get(id);
+				if (!item) return;
+				pendingTimers.delete(id);
+				const list = item.ms === 30000 ? options.resetTimers : options.timers;
+				if (!list) return;
+				const index = list.lastIndexOf(item.fn);
+				if (index >= 0) list.splice(index, 1);
 			},
 		});
 		return module.exports;
@@ -1688,7 +1714,7 @@ it("показывает итоги провайдера в карточках C
 	expect(hasDate(found[1], resetB2)).toBe(true);
 	expect(textValues(found[0])).toContain("0 available");
 	expect(textValues(found[0])).not.toContain("Use reset");
-	expect(textValues(found[1])).toContain("1 available");
+	expect(textValues(found[1])).toContain("26685d 12h · 1 available");
 	expect(textValues(found[1])).toContain("Use reset");
 });
 
@@ -1779,7 +1805,7 @@ it("не показывает сбросы другого аккаунта пр�
 	);
 	expect(textValues(found[0])).not.toContain("1 available");
 	expect(textValues(found[0])).not.toContain("Use reset");
-	expect(textValues(found[1])).toContain("1 available");
+	expect(textValues(found[1])).toContain("26684d 12h · 1 available");
 	expect(textValues(found[1])).toContain("Use reset");
 });
 
@@ -2269,7 +2295,7 @@ it("показывает сбросы любого провайдера, кот�
 	const tree = await draw();
 	const found = cards(tree);
 	const [claude, waiting, cooldown, cursor] = found.map(textValues);
-	expect(claude).toContain("2 available");
+	expect(claude).toContain("26684d 12h · 2 available");
 	expect(claude).toContain("Use reset");
 	expect(claude.some((v) => v.startsWith("Fable limit reset · Expires"))).toBe(
 		true,
@@ -2320,4 +2346,113 @@ it("shows the extension as Usage in the manifest and both locales", () => {
 		);
 		expect(strings["My usage"]).toBe("Usage");
 	}
+});
+
+function resetTone(card: RuneNode) {
+	const red: string[] = [];
+	let dot = false;
+	walk(card, (node) => {
+		if (node.type === "text" && node.props.color === "#e54545")
+			red.push(node.value ?? "");
+		if (node.type === "box" && node.props.fill === "#e54545") dot = true;
+	});
+	return { red, dot };
+}
+
+it("показывает обратный отсчёт до первого несгоревшего сброса и подсвечивает близкий срок", async () => {
+	const now = Date.UTC(2026, 11, 10, 12);
+	const { draw } = createRuneProviders({
+		now,
+		quotas: [
+			openaiAccount("soon", "conn-soon", "acct-soon", [], {
+				availableCount: 1,
+				connectionId: "conn-soon",
+				accountId: "acct-soon",
+				entries: [
+					{ id: "later", expiresAt: now + 3 * 86_400_000 },
+					{ id: "soon", expiresAt: now + 34 * 3_600_000 },
+				],
+			}),
+			openaiAccount("later", "conn-later", "acct-later", [], {
+				availableCount: 2,
+				connectionId: "conn-later",
+				accountId: "acct-later",
+				entries: [{ id: "far", expiresAt: now + 48 * 3_600_000 }],
+			}),
+			openaiAccount("unknown", "conn-unknown", "acct-unknown", [], {
+				availableCount: 1,
+				connectionId: "conn-unknown",
+				accountId: "acct-unknown",
+				entries: [{ id: "none", expiresAt: 0 }],
+			}),
+			openaiAccount("expired", "conn-expired", "acct-expired", [], {
+				availableCount: 1,
+				connectionId: "conn-expired",
+				accountId: "acct-expired",
+				entries: [{ id: "old", expiresAt: now - 1 }],
+			}),
+		],
+	});
+	const found = cards(await draw());
+	expect(textValues(found[0])).toContain("· 1 available");
+	expect(resetTone(found[0])).toEqual({ red: ["1d 10h"], dot: true });
+	expect(textValues(found[1])).toContain("2d · 2 available");
+	expect(resetTone(found[1])).toEqual({ red: [], dot: false });
+	expect(textValues(found[2])).toContain("1 available");
+	expect(
+		textValues(found[2]).some((value) => / · \d+ available$/.test(value)),
+	).toBe(false);
+	expect(textValues(found[3])).toContain("1 available");
+});
+
+it("обновляет обратный отсчёт, пока открыта вкладка Providers, и снимает таймер при закрытии", async () => {
+	let now = Date.UTC(2026, 11, 10, 12);
+	const resetTimers: Array<() => void> = [];
+	const { draw, close } = createRuneProviders({
+		clock: () => now,
+		resetTimers,
+		quotas: [
+			openaiAccount("live", "conn-live", "acct-live", [], {
+				availableCount: 1,
+				connectionId: "conn-live",
+				accountId: "acct-live",
+				entries: [{ id: "credit", expiresAt: now + 34 * 3_600_000 }],
+			}),
+		],
+	});
+	expect(textValues(await draw())).toContain("1d 10h");
+	expect(resetTimers).toHaveLength(1);
+	now += 3_600_000;
+	resetTimers.shift()?.();
+	expect(textValues(await draw())).toContain("1d 9h");
+	pressButton(await draw(), "Sessions");
+	await draw();
+	expect(resetTimers).toHaveLength(0);
+	pressButton(await draw(), "Providers");
+	await draw();
+	expect(resetTimers).toHaveLength(1);
+	close();
+	expect(resetTimers).toHaveLength(0);
+});
+
+it("показывает русский обратный отсчёт сбросов", async () => {
+	const now = Date.UTC(2026, 11, 10, 12);
+	const { draw } = createRuneProviders({
+		now,
+		language: "ru",
+		quotas: [
+			openaiAccount("ru", "conn-ru", "acct-ru", [], {
+				availableCount: 1,
+				connectionId: "conn-ru",
+				accountId: "acct-ru",
+				entries: [{ id: "credit", expiresAt: now + 34 * 3_600_000 }],
+			}),
+		],
+	});
+	const values = textValues(await draw());
+	expect(values).toContain("· Доступно: 1");
+	expect(resetTone(cards(await draw())[0])).toEqual({
+		red: ["1д 10ч"],
+		dot: true,
+	});
 });
