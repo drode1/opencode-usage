@@ -246,18 +246,32 @@ function tokenClaims(access: string): Record<string, unknown> {
 	}
 }
 
-async function lookup(url: string, init: RequestInit, signal: AbortSignal) {
-	try {
-		const response = await fetch(url, {
-			...init,
-			redirect: "error",
-			signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
-		});
-		return response.ok ? record(await response.json()) : {};
-	} catch {
-		signal.throwIfAborted();
-		return {};
+async function lookup(
+	url: string,
+	init: RequestInit,
+	signal: AbortSignal,
+	{
+		attempts = 1,
+		timeout = 5_000,
+	}: { attempts?: number; timeout?: number } = {},
+) {
+	for (let attempt = 0; attempt < attempts; attempt++) {
+		try {
+			const response = await fetch(url, {
+				...init,
+				redirect: "error",
+				signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]),
+			});
+			if (response.ok) return record(await response.json());
+			if (response.status < 500 && response.status !== 429) return {};
+		} catch {
+			signal.throwIfAborted();
+		}
+		if (attempt + 1 < attempts)
+			await new Promise((resolve) => setTimeout(resolve, 150));
 	}
+	signal.throwIfAborted();
+	return {};
 }
 
 async function cursorQuotas(
@@ -465,12 +479,20 @@ async function codexQuotas(
 	const headers = codexHeaders(access);
 	if (!headers) return { rows: [] };
 	const accountId = headers["ChatGPT-Account-Id"];
-	const payload = await lookup(CODEX_USAGE, { headers }, signal);
+	const [payload, inventory] = await Promise.all([
+		// The usage body carries the progress bars. A busy event loop can trip
+		// the short timeout even when the response is already on its way, so
+		// retry a failed read instead of rendering an empty Codex card.
+		lookup(CODEX_USAGE, { headers }, signal, {
+			attempts: 2,
+			timeout: 8_000,
+		}),
+		lookup(CODEX_RESETS, { headers }, signal),
+	]);
 	const rows = parseCodexQuotas(payload, Date.now());
 	const reportedCount = number(
 		record(payload.rate_limit_reset_credits).available_count,
 	);
-	const inventory = await lookup(CODEX_RESETS, { headers }, signal);
 	const count = number(inventory.available_count) ?? reportedCount;
 	if (count === undefined && !Array.isArray(inventory.credits))
 		return { rows, accountId };

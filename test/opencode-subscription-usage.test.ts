@@ -306,6 +306,102 @@ describe("OpenCode subscription quotas", () => {
 		]);
 	});
 
+	it.each(["timeout", "503"])(
+		"retries a transient Codex usage failure (%s) so limit rows stay present",
+		async (failure) => {
+			vi.spyOn(Date, "now").mockReturnValue(Date.UTC(2026, 11, 25));
+			const access = `fixture.${Buffer.from(
+				JSON.stringify({
+					"https://api.openai.com/auth": { chatgpt_account_id: "account" },
+				}),
+			).toString("base64url")}.fixture`;
+			const integration = {
+				list: async () => ({
+					data: [
+						{
+							id: "openai",
+							connections: [
+								{
+									id: "connection",
+									label: "Account",
+									type: "credential",
+									method: "oauth",
+								},
+							],
+						},
+					],
+				}),
+				connection: {
+					resolve: async () => ({
+						type: "oauth",
+						access,
+						expires: Date.now() + 60_000,
+					}),
+				},
+			} as unknown as Parameters<typeof loadSubscriptionQuotas>[0];
+			let usageCalls = 0;
+			const fetcher = vi
+				.spyOn(globalThis, "fetch")
+				.mockImplementation(async (url) => {
+					if (url === "https://chatgpt.com/backend-api/wham/usage") {
+						usageCalls++;
+						if (usageCalls === 1) {
+							if (failure === "timeout")
+								throw new DOMException(
+									"The operation was aborted.",
+									"TimeoutError",
+								);
+							return new Response(null, { status: 503 });
+						}
+						return Response.json({
+							rate_limit: {
+								primary_window: {
+									limit_window_seconds: 18_000,
+									used_percent: 42,
+									reset_at: 1_800_000_000,
+								},
+								secondary_window: null,
+							},
+							rate_limit_reset_credits: { available_count: 0 },
+						});
+					}
+					if (
+						url ===
+						"https://chatgpt.com/backend-api/wham/rate-limit-reset-credits"
+					)
+						return Response.json({ available_count: 0, credits: [] });
+					throw Error("unexpected request");
+				});
+
+			await expect(
+				loadSubscriptionQuotas(integration, new AbortController().signal),
+			).resolves.toMatchObject([
+				{
+					providerID: "openai",
+					account: "Account",
+					connectionId: "connection",
+					accountId: "account",
+					rows: [
+						{
+							label: "Codex",
+							window: "5h",
+							usedPercent: 42,
+							remaining: 58,
+							resetsAt: 1_800_000_000_000,
+						},
+					],
+					resetCredits: { availableCount: 0, entries: [] },
+				},
+			]);
+			expect(usageCalls).toBe(2);
+			expect(
+				fetcher.mock.calls.filter(
+					([url]) => url === "https://chatgpt.com/backend-api/wham/usage",
+				),
+			).toHaveLength(2);
+		},
+	);
+
 	it("keeps equal Codex labels and their windows on separate accounts", async () => {
 		const token = (accountId: string) =>
 			`fixture.${Buffer.from(
