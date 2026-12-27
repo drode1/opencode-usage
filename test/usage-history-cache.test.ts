@@ -204,6 +204,11 @@ it("rebuilds a missing or damaged file and leaves a newer schema alone", () => {
 	expect(scan().cost).toBe(1);
 	own.close();
 	expect(scan().cost).toBe(1);
+	const scalar = new DatabaseSync(cache);
+	scalar.exec("UPDATE usage SET metrics='{}'");
+	expect(scan().cost).toBe(1);
+	scalar.close();
+	expect(scan().cost).toBe(1);
 	const newer = new DatabaseSync(cache);
 	newer.exec("DELETE FROM usage; PRAGMA user_version=99");
 	expect(scan().cost).toBe(1);

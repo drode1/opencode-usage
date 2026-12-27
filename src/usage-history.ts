@@ -459,6 +459,16 @@ export function readPage(
 				partial = true;
 				continue;
 			}
+			let fields: ReturnType<typeof JSON.parse>;
+			try {
+				fields = JSON.parse(raw);
+			} catch {
+				// A corrupted cache entry must make the cached read fail so the
+				// caller can retry from the source database.
+				throw new SyntaxError("invalid usage metrics");
+			}
+			if (!Array.isArray(fields))
+				throw new SyntaxError("invalid usage metrics");
 			const [
 				completed,
 				status,
@@ -472,7 +482,7 @@ export function readPage(
 				read,
 				write,
 				finish,
-			] = JSON.parse(raw);
+			] = fields;
 			const compact = m.type === "compaction";
 			if (compact && !["completed", "failed", "running"].includes(status)) {
 				partial = true;
