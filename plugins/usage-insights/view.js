@@ -175,11 +175,12 @@ function localizedViews(tr) {
 		);
 	}
 
-	function quotaBar(label, percent, reset) {
+	function quotaBar(label, percent, reset, amount) {
 		const pct = Math.max(0, Math.min(100, percent));
+		const detail = amount ? ` · ${amount}` : "";
 		return ui.col({ w: "full", gap: 4 }, [
 			ui.row({ w: "full", justify: "between", align: "center", gap: 8 }, [
-				ui.text(`${label} · ${Math.round(pct)}% ${tr("used")}`, {
+				ui.text(`${label}${detail} · ${Math.round(pct)}% ${tr("used")}`, {
 					size: 12.5,
 					weight: "semibold",
 					grow: 1,

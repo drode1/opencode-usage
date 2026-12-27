@@ -81,10 +81,24 @@ function cursorDollars(
 	bucket: Record<string, unknown>,
 	resetsAt: number,
 	useReportedPercent = false,
+	percentField = "totalPercentUsed",
+	ignoreBreakdown = false,
 ): QuotaRow[] {
-	const amount = parseCursorCentsBucket(bucket);
+	let amount = parseCursorCentsBucket(
+		ignoreBreakdown ? { ...bucket, breakdown: undefined } : bucket,
+	);
+	if (!amount && useReportedPercent) {
+		const limit = number(bucket.limit);
+		if (limit !== undefined && limit > 0)
+			amount = {
+				used: 0,
+				limit: limit / 100,
+				remaining: limit / 100,
+				unit: "usd",
+			};
+	}
 	if (amount?.limit === undefined || amount.remaining === undefined) return [];
-	const used = useReportedPercent ? number(bucket.totalPercentUsed) : undefined;
+	const used = useReportedPercent ? number(bucket[percentField]) : undefined;
 	const usedPercent = Math.min(
 		100,
 		used ?? (1 - amount.remaining / amount.limit) * 100,
@@ -99,6 +113,8 @@ function cursorDollars(
 					? amount.remaining
 					: (1 - usedPercent / 100) * amount.limit,
 			cap: amount.limit,
+			spent:
+				used === undefined ? amount.used : (usedPercent / 100) * amount.limit,
 			unit: "usd",
 			resetsAt,
 		},
@@ -116,7 +132,11 @@ function cursorMonthlyReset(summary: Record<string, unknown>): number {
 	return date.setUTCMonth(date.getUTCMonth() + 1);
 }
 
-export function parseCursorQuotas(value: unknown, weeklyReset = 0): QuotaRow[] {
+export function parseCursorQuotas(
+	value: unknown,
+	weeklyReset = 0,
+	includeAmounts = false,
+): QuotaRow[] {
 	const summary = record(value);
 	const usage = record(summary.individualUsage);
 	const plan = record(usage.plan);
@@ -159,20 +179,41 @@ export function parseCursorQuotas(value: unknown, weeklyReset = 0): QuotaRow[] {
 	const split =
 		plan.enabled === false
 			? []
-			: [
-					...percentage(
-						"Cursor Models",
-						"Monthly",
-						plan.autoPercentUsed,
-						monthlyReset,
-					),
-					...percentage(
-						"Other Models",
-						"Monthly",
-						plan.apiPercentUsed,
-						monthlyReset,
-					),
-				];
+			: includeAmounts
+				? [
+						...cursorDollars(
+							"Cursor Models",
+							"Monthly",
+							plan,
+							monthlyReset,
+							true,
+							"autoPercentUsed",
+							true,
+						),
+						...cursorDollars(
+							"Other Models",
+							"Monthly",
+							plan,
+							monthlyReset,
+							true,
+							"apiPercentUsed",
+							true,
+						),
+					]
+				: [
+						...percentage(
+							"Cursor Models",
+							"Monthly",
+							plan.autoPercentUsed,
+							monthlyReset,
+						),
+						...percentage(
+							"Other Models",
+							"Monthly",
+							plan.apiPercentUsed,
+							monthlyReset,
+						),
+					];
 	const included = overall.length
 		? overall
 		: split.length
@@ -277,6 +318,7 @@ async function lookup(
 async function cursorQuotas(
 	access: string,
 	signal: AbortSignal,
+	includeAmounts = false,
 ): Promise<QuotaRow[]> {
 	const sub = tokenClaims(access).sub;
 	const user = typeof sub === "string" ? sub.split("|").at(-1) : undefined;
@@ -315,7 +357,7 @@ async function cursorQuotas(
 			);
 			weeklyReset = timestamp(record(plan.planInfo).includedUsageResetsAt);
 		}
-		const rows = parseCursorQuotas(summary, weeklyReset);
+		const rows = parseCursorQuotas(summary, weeklyReset, includeAmounts);
 		if (rows.length) return rows;
 	}
 	const usage = await lookup(CURSOR_USAGE, { headers }, signal);
@@ -977,7 +1019,13 @@ export async function loadSubscriptionQuotas(
 							return;
 						const quota =
 							id === "cursor" || id === "grok-bot"
-								? { rows: await cursorQuotas(credential.access, signal) }
+								? {
+										rows: await cursorQuotas(
+											credential.access,
+											signal,
+											id === "grok-bot",
+										),
+									}
 								: id === "anthropic"
 									? await claudeQuotas(credential.access, connection.id, signal)
 									: await codexQuotas(credential.access, connection.id, signal);

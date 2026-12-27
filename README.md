@@ -11,6 +11,8 @@ A usage plugin for OpenCode: the **Usage** window in Rune Desktop and a server R
 
 **Grok Bot.** With the browser sign-in of the [Grok Bot plugin](https://github.com/drode1/opencode-grok-bot), its card shows the limits of the whole Grok Build (formerly Cursor) account, not of bots alone. Grok Bot reports no tokens or cost, so the card counts replies in OpenCode chats, including those copied from the Grok Bot app; Grok Bot chats do not appear on the Sessions tab. The desktop app login gives no limits, only reply counts.
 
+**CpeopleTeam AI.** The card shows token and cost usage from OpenCode sessions. The service does not expose a user quota or reset timestamp through its Agent API, so the card marks those values as unavailable.
+
 Usage without an account ID appears separately for providers with subscriptions. **Refresh** retries a failed load once loading stops. A completed scan with incomplete data keeps its known totals. A failed or unfinished request with no tokens and no cost does not mark the data as incomplete. A successful reply without usage, such as an imported one, does.
 
 For up to five minutes, the window reuses up to four small scans (4096 aggregate rows total) and one larger session list (up to 25,000 rows). Changing the period replaces the large list. The window discards the snapshot when the server, directory, project, session, local day or UTC offset changes, or when it detects a different set of subscription accounts. No message bodies are cached. Reopening the panel shows the previous result at once, marked as earlier data, and refreshes it in the background.

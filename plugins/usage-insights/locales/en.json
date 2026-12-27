@@ -132,6 +132,7 @@
 	"Rate Limit Resets": "Rate Limit Resets",
 	"Not started": "Not started",
 	"Quota not available": "Quota not available",
+	"CpeopleTeam AI does not expose account quota data.": "CpeopleTeam AI does not expose account quota data.",
 	"Provider total": "Provider total",
 	"Partial usage. Some history is unavailable.": "Partial usage. Some history is unavailable.",
 	"History unavailable. Check the server plugin.": "History unavailable. Check the server plugin.",

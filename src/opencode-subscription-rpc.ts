@@ -7,6 +7,7 @@ const QuotaRow = Schema.Struct({
 	usedPercent: Schema.optional(Schema.Number),
 	remaining: Schema.Number,
 	cap: Schema.optional(Schema.Number),
+	spent: Schema.optional(Schema.Number),
 	unit: Schema.Literals(["percent", "usd", "requests"]),
 	resetsAt: Schema.Number,
 });
@@ -16,6 +17,7 @@ const ProviderID = Schema.Literals([
 	"grok-bot",
 	"openai",
 	"anthropic",
+	"cpeopleteam",
 	"opencode",
 	"opencode-go",
 ]);

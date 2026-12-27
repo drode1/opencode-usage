@@ -1048,7 +1048,11 @@ describe("Grok Bot quotas", () => {
 			Response.json({
 				billingCycleEnd: "2027-01-01T00:00:00Z",
 				individualUsage: {
-					plan: { autoPercentUsed: 25, apiPercentUsed: 50 },
+					plan: {
+						limit: 2000,
+						autoPercentUsed: 25,
+						apiPercentUsed: 50,
+					},
 				},
 			}),
 		);
@@ -1061,7 +1065,10 @@ describe("Grok Bot quotas", () => {
 				providerID: "grok-bot",
 				account: "Grok",
 				connectionId: "grok",
-				rows: [{ usedPercent: 25 }, { usedPercent: 50 }],
+				rows: [
+					{ usedPercent: 25, cap: 20, spent: 5, remaining: 15 },
+					{ usedPercent: 50, cap: 20, spent: 10, remaining: 10 },
+				],
 			},
 		]);
 		expect(fetcher.mock.calls[0]?.[0]).toBe(

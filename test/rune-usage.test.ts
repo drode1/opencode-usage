@@ -813,13 +813,24 @@ it("shows Grok Bot account limits with reply counts instead of tokens", async ()
 				providerID: "grok-bot",
 				account: "grok-user",
 				connectionId: "conn-grok",
-				rows: [quotaRow("Cursor Models", 40, Date.UTC(2026, 11, 31))],
+				rows: [
+					{
+						label: "Cursor Models",
+						window: "Monthly",
+						usedPercent: 40,
+						remaining: 12,
+						cap: 20,
+						spent: 8,
+						unit: "usd",
+						resetsAt: Date.UTC(2026, 11, 31),
+					},
+				],
 			},
 		],
 	});
 	const [card] = cards(await draw());
 	expect(firstText(card)).toBe("Grok Bot · grok-user");
-	expect(bars(card)).toEqual(["Cursor Models · 40% used"]);
+	expect(bars(card)).toEqual(["Cursor Models · $8.00 / $20.00 · 40% used"]);
 	const values = textValues(card);
 	expect(values).toContain("Replies: 7");
 	expect(values).toContain("Grok Bot reports no tokens or cost.");
@@ -844,6 +855,34 @@ it.each(["en", "ru"])(
 		);
 	},
 );
+
+it("shows CpeopleTeam AI spend and explains unavailable account quotas", async () => {
+	const { draw } = createRuneProviders({
+		connected: [{ id: "cpeopleteam", name: "CpeopleTeam AI" }],
+		quotas: [],
+		statsModels: [
+			{
+				model: { providerID: "cpeopleteam", id: "agent_fixture" },
+				tokens: {
+					input: 10,
+					output: 5,
+					reasoning: 0,
+					cache: { read: 2, write: 0 },
+				},
+				cost: 0.25,
+				steps: 1,
+			},
+		],
+	});
+	const [card] = cards(await draw());
+	const values = textValues(card);
+	expect(firstText(card)).toBe("CpeopleTeam AI");
+	expect(values).toContain("Quota not available");
+	expect(values).toContain(
+		"CpeopleTeam AI does not expose account quota data.",
+	);
+	expect(values).toContain("$0.25 · 17 tokens");
+});
 
 it("shows the previous result at once on reopen and refreshes it in the background", async () => {
 	let resources: "loading" | "error" | undefined;

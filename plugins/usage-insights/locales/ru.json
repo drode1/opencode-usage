@@ -132,6 +132,7 @@
 	"Rate Limit Resets": "Сбросы лимитов",
 	"Not started": "Не начат",
 	"Quota not available": "Квота недоступна",
+	"CpeopleTeam AI does not expose account quota data.": "CpeopleTeam AI не передаёт данные квоты аккаунта.",
 	"Provider total": "Сумма по провайдеру",
 	"Partial usage. Some history is unavailable.": "Неполные данные. Часть истории недоступна.",
 	"History unavailable. Check the server plugin.": "История недоступна. Проверьте серверный плагин.",

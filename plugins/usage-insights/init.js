@@ -3,7 +3,7 @@ const ui = require("@opencode/ui");
 const { localizedViews } = require("./view");
 
 const tabs = ["Providers", "Sessions", "Activity"];
-// Grok Bot reports no tokens or cost, so its cards count replies instead.
+// Grok Bot reports no tokens or cost, so its usage cards count replies instead.
 const GROK = "grok-bot";
 const { calendar, localDay, activityRanges } = require("./activity");
 
@@ -869,6 +869,14 @@ module.exports = plugin.defineWindow((ctx) => {
 					? `${localTimestamp(at)} · ${tr("in {{time}}", { time: duration(at - now) })}`
 					: tr("Not started");
 			}
+			function quotaAmount(row) {
+				if (!Number.isFinite(row.cap)) return undefined;
+				const spent = Number.isFinite(row.spent)
+					? row.spent
+					: Math.max(0, row.cap - row.remaining);
+				const format = row.unit === "usd" ? money : compactTokens;
+				return `${format(spent)} / ${format(row.cap)}`;
+			}
 			function resetSummary(credits) {
 				const available = tr("{{n}} available", { n: credits.availableCount });
 				const expiresAt = firstResetExpiry(credits.entries ?? [], now);
@@ -971,6 +979,7 @@ module.exports = plugin.defineWindow((ctx) => {
 				if (account.providerID === "opencode") return "OpenCode Console";
 				if (account.providerID === "openai") return "OpenAI (Codex)";
 				if (account.providerID === GROK) return "Grok Bot";
+				if (account.providerID === "cpeopleteam") return "CpeopleTeam AI";
 				return account.providerID === "anthropic" ? "Anthropic" : "Cursor";
 			}
 			function accountTitle(account, duplicate, ordinal) {
@@ -1195,6 +1204,7 @@ module.exports = plugin.defineWindow((ctx) => {
 									i18n.Has(row.label) ? tr(row.label) : row.label,
 									row.usedPercent,
 									resetLabel(row.resetsAt),
+									quotaAmount(row),
 								),
 							),
 							accountRows(account),
@@ -1260,6 +1270,13 @@ module.exports = plugin.defineWindow((ctx) => {
 							[],
 							[
 								usageRow(tr("Quota not available"), "—"),
+								...(provider.id === "cpeopleteam"
+									? [
+											weakText(
+												"CpeopleTeam AI does not expose account quota data.",
+											),
+										]
+									: []),
 								...(provider.id === GROK
 									? replyRows()
 									: usageRows([provider.id])),
@@ -1327,7 +1344,7 @@ module.exports = plugin.defineWindow((ctx) => {
 						stats?.status === "ready" &&
 						data?.range?.from === from &&
 						(data.range.to === snapshot ||
-							(stats.stale && data.range.to < snapshot))
+							("stale" in stats && stats.stale && data.range.to < snapshot))
 					) {
 						const t = data.tokens;
 						const usable = [
@@ -1471,7 +1488,8 @@ module.exports = plugin.defineWindow((ctx) => {
 					if (
 						res.status !== "ready" ||
 						data?.range?.from !== from ||
-						(data.range.to !== to && !(res.stale && data.range.to < to)) ||
+						(data.range.to !== to &&
+							!("stale" in res && res.stale && data.range.to < to)) ||
 						!Array.isArray(data.activity) ||
 						!data.activity.every(
 							(row) =>
