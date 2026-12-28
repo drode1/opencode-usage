@@ -2,11 +2,31 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	applyReset,
 	loadSubscriptionQuotas,
+	parseClaudeQuotas,
 	parseClaudeSavedResets,
 	parseClaudeSessionReset,
 	parseCodexQuotas,
 	parseCursorQuotas,
 } from "../src/opencode-subscription-usage.js";
+
+it("reads Claude quota limits when legacy windows are absent", () => {
+	expect(
+		parseClaudeQuotas({
+			limits: [
+				{ kind: "session", percent: 12.5, resets_at: "2026-12-01T05:00:00Z" },
+				{
+					kind: "weekly_scoped",
+					percent: 40,
+					resets_at: "2026-12-05T00:00:00Z",
+					scope: { model: { display_name: "Sonnet" } },
+				},
+			],
+		}),
+	).toMatchObject([
+		{ label: "5-hour limit", usedPercent: 12.5, remaining: 87.5 },
+		{ label: "Weekly Sonnet limit", usedPercent: 40, remaining: 60 },
+	]);
+});
 
 afterEach(() => vi.restoreAllMocks());
 
