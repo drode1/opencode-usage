@@ -198,6 +198,10 @@ def sync_release(github_release: dict, *, repo: str, base: str, token: str):
 
 
 def main():
+    if os.environ.get("GITHUB_SERVER_URL") != "https://github.com":
+        raise RuntimeError("release sync is only enabled from GitHub Actions")
+    if os.environ.get("GITHUB_REPOSITORY") != "drode1/opencode-usage":
+        raise RuntimeError("release sync is restricted to drode1/opencode-usage")
     repo = required("FORGEJO_REPOSITORY")
     github_repo = required("GITHUB_REPOSITORY_SOURCE")
     token = required("FORGEJO_TOKEN")
