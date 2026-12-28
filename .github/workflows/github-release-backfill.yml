@@ -58,22 +58,22 @@ jobs:
                       return result
               raise RuntimeError("pagination safety bound exceeded")
 
-tags = {
-    tag["name"]: tag["commit"]["sha"]
-    for tag in pages(f"/repos/{repository}/tags")
-    if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag["name"])
-}
+          tags = {
+              tag["name"]: tag["commit"]["sha"]
+              for tag in pages(f"/repos/{repository}/tags")
+              if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag["name"])
+          }
           releases = {
               release["tag_name"]
               for release in pages(f"/repos/{repository}/releases")
           }
-for tag in sorted(set(tags) - releases):
+          for tag in sorted(set(tags) - releases):
               status, _ = request(
                   f"/repos/{repository}/releases",
                   method="POST",
                   payload={
                       "tag_name": tag,
-            "target_commitish": tags[tag],
+                      "target_commitish": tags[tag],
                       "name": tag,
                       "body": "",
                       "draft": False,
@@ -85,5 +85,5 @@ for tag in sorted(set(tags) - releases):
               if status not in (201,):
                   raise RuntimeError(f"unexpected create status for {tag}: {status}")
               print(f"created {tag}")
-          print(f"release entries present: {len(releases | tags)}")
+          print(f"release entries present: {len(releases | set(tags))}")
           PY
