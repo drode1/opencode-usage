@@ -58,22 +58,22 @@ jobs:
                       return result
               raise RuntimeError("pagination safety bound exceeded")
 
-          tags = {
-              tag["name"]
-              for tag in pages(f"/repos/{repository}/tags")
-              if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag["name"])
-          }
+tags = {
+    tag["name"]: tag["commit"]["sha"]
+    for tag in pages(f"/repos/{repository}/tags")
+    if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag["name"])
+}
           releases = {
               release["tag_name"]
               for release in pages(f"/repos/{repository}/releases")
           }
-          for tag in sorted(tags - releases):
+for tag in sorted(set(tags) - releases):
               status, _ = request(
                   f"/repos/{repository}/releases",
                   method="POST",
                   payload={
                       "tag_name": tag,
-                      "target_commitish": tag,
+            "target_commitish": tags[tag],
                       "name": tag,
                       "body": "",
                       "draft": False,
