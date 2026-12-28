@@ -12,9 +12,6 @@ permissions:
 jobs:
   validate:
     name: Validate
-    outputs:
-      wasm: ${{ steps.wasm.outputs.wasm }}
-      proof: ${{ steps.wasm.outputs.proof }}
     runs-on: ubuntu-latest
     container:
       image: rust:1.100.1-bookworm@sha256:06c6f058ead65e977c85a8efe6896e543d0785db44c185831733b58ec74084cd
@@ -22,7 +19,7 @@ jobs:
       RUSTUP_TOOLCHAIN: "1.100.1"
       RUSTUP_AUTO_INSTALL: "0"
     steps:
-      - name: Add WASM target to the installed Rust toolchain
+      - name: Add WASM target
         run: |
           set -euo pipefail
           rustup toolchain list | cut -d ' ' -f1 | grep -Fx "$RUSTUP_TOOLCHAIN-$(uname -m)-unknown-linux-gnu"
@@ -35,7 +32,7 @@ jobs:
           case "$(uname -m)" in
             x86_64) arch=x64; sha=e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17 ;;
             aarch64) arch=arm64; sha=1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31 ;;
-            *) echo 'Unsupported Node.js architecture' >&2; exit 1 ;;
+            *) exit 1 ;;
           esac
           archive=$(mktemp)
           trap 'rm -f -- "$archive"' EXIT
@@ -43,8 +40,7 @@ jobs:
           printf '%s  %s\n' "$sha" "$archive" | sha256sum --check
           tar -xJf "$archive" -C /usr/local --strip-components=1 --no-same-owner
           test "$(node --version)" = "v$version"
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install locked dependencies
@@ -54,70 +50,10 @@ jobs:
           test "$channel" = "$RUSTUP_TOOLCHAIN"
           npm ci
       - name: Check
-        id: check
         run: |
           set -euo pipefail
           rm -rf -- dist
           npm run check
           npm pack --dry-run --ignore-scripts
-      - name: Export checked WASM
-        id: wasm
-        if: >-
-          github.server_url != 'https://github.com' &&
-          github.repository == 'e.remezov/opencode-usage' &&
-          github.event_name == 'push' &&
-          github.ref == 'refs/heads/main' &&
-          github.event.head_commit.message &&
-          !contains(github.event.head_commit.message, '[skip ci]')
-        env:
-          COMPILED_SHA256: ${{ steps.check.outputs.compiled_sha256 }}
-        run: sh scripts/build-opencode-wasm.sh export
       - name: Check diff
         run: git diff --check
-
-  release:
-    name: Release
-    needs: validate
-    if: >-
-      github.server_url != 'https://github.com' &&
-      github.repository == 'e.remezov/opencode-usage' &&
-      needs.validate.result == 'success' &&
-      github.event_name == 'push' &&
-      github.ref == 'refs/heads/main' &&
-      github.event.head_commit.message &&
-      !contains(github.event.head_commit.message, '[skip ci]')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    container:
-      image: node:24-bookworm
-    steps:
-      - name: Install system tools
-        run: |
-          set -euo pipefail
-          apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bash ca-certificates curl git python3
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: true
-      - name: Install locked dependencies
-        run: npm ci
-      - name: Verify WASM from Validate
-        env:
-          VALIDATED_WASM: ${{ needs.validate.outputs.wasm }}
-          WASM_PROOF: ${{ needs.validate.outputs.proof }}
-        run: |
-          set -euo pipefail
-          rm -rf -- dist
-          sh scripts/build-opencode-wasm.sh restore
-      - name: Bump, tag, and publish release
-        env:
-          WASM_PROOF: ${{ needs.validate.outputs.proof }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_SERVER_URL: ${{ github.server_url }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          GITHUB_SHA: ${{ github.sha }}
-          GITHUB_REF_NAME: ${{ github.ref_name }}
-        run: bash .deploy/ci-bump-and-tag.sh
