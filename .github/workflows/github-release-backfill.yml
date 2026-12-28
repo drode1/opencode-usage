@@ -1,6 +1,6 @@
 name: Backfill GitHub Releases
 
-# One-time, idempotent backfill. Remove this workflow after its no-op run.
+# One-time, idempotent backfill of GitHub release entries only. It never creates assets.
 on:
   push:
     branches: [main]
@@ -24,7 +24,6 @@ jobs:
           import json
           import os
           import re
-          import sys
           import urllib.error
           import urllib.request
 
