@@ -79,7 +79,7 @@ jobs:
                       "draft": False,
                       "prerelease": False,
                       "generate_release_notes": False,
-                      "make_latest": False,
+                      "make_latest": "false",
                   },
               )
               if status not in (201,):
