@@ -1,0 +1,33 @@
+name: Forgejo Release Assets
+
+# This file intentionally exists under .forgejo/workflows. Forgejo prefers this
+# directory and does not run the GitHub-only workflows from .github/workflows.
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    if: github.server_url != 'https://github.com' && github.repository == 'e.remezov/opencode-usage'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the mirrored tree without writing refs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Sync release metadata and verified assets
+        env:
+          FORGEJO_API_BASE: ${{ github.server_url }}/api/v1
+          FORGEJO_REPOSITORY: ${{ github.repository }}
+          FORGEJO_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY_SOURCE: drode1/opencode-usage
+          SYNC_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+        run: python3 .deploy/sync-release-assets.py
