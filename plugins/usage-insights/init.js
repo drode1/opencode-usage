@@ -1032,10 +1032,8 @@ module.exports = plugin.defineWindow((ctx) => {
 								attributed.month,
 							)
 						: [];
-				const status =
-					account.connectionId && attributed ? attributed.status : UNAVAILABLE;
-				if (status)
-					rows.push(ui.text(tr(status), { size: 12, color: "text-weak" }));
+				// Keep partial-history state for aggregation and unavailable markers.
+				// Provider cards do not repeat it as a visible notice.
 				if (!supportsResets(account) && !account.resetCredits) return rows;
 				const bound = boundCredits(account);
 				if (bound.mismatch) {
@@ -1269,7 +1267,6 @@ module.exports = plugin.defineWindow((ctx) => {
 							null,
 							[],
 							[
-								usageRow(tr("Quota not available"), "—"),
 								...(provider.id === "cpeopleteam"
 									? [
 											weakText(

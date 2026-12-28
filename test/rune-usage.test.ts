@@ -500,7 +500,7 @@ it("зарегистрированная панель читает истори�
 		.soft(boxes.map((box) => box.fill))
 		.toEqual(expect.arrayContaining(["#2d9c56", "#d59908", "#e54545"]));
 	expect(cells).toContain("Other provider");
-	expect(cells).toContain("Quota not available");
+	expect(cells).not.toContain("Quota not available");
 	buttons.get("Providers")?.();
 	for (const [state, text] of [
 		["error", "Could not update. Showing earlier data."],
@@ -835,6 +835,7 @@ it("shows Grok Bot account limits with reply counts instead of tokens", async ()
 	expect(values).toContain("Replies: 7");
 	expect(values).toContain("Grok Bot reports no tokens or cost.");
 	expect(values).toContain("Limits are for the whole Grok Build account.");
+	expect(values).not.toContain("Quota not available");
 	expect(values.some((value) => value.includes("tokens ·"))).toBe(false);
 	expect(historyCalls).toEqual([]);
 });
@@ -877,7 +878,7 @@ it("shows CpeopleTeam AI spend and explains unavailable account quotas", async (
 	const [card] = cards(await draw());
 	const values = textValues(card);
 	expect(firstText(card)).toBe("CpeopleTeam AI");
-	expect(values).toContain("Quota not available");
+	expect(values).not.toContain("Quota not available");
 	expect(values).toContain(
 		"CpeopleTeam AI does not expose account quota data.",
 	);
@@ -947,7 +948,7 @@ it("shows the previous result at once on reopen and refreshes it in the backgrou
 	expect(held).toContain(banner);
 	expect(held).toContain("Codex · 40% used");
 	expect(held).toContain("$2.00 · 17 tokens");
-	expect(held.join(" ")).toContain("Partial usage.");
+	expect(held.join(" ")).not.toContain("Partial usage.");
 	expect(held).not.toContain("Loading subscription quotas…");
 	slow = false;
 	resources = undefined;
@@ -1624,7 +1625,7 @@ it.each(["ru", "en"] as const)(
 				language === "ru" ? "История недоступна" : "History unavailable";
 			const values = textValues(providers).join(" ");
 			expect(values).toContain("12%");
-			expect(values).toContain(note);
+			expect(values).not.toContain(note);
 			expect(values).not.toMatch(/private|0 tokens|0 токен/);
 			pressButton(providers, language === "ru" ? "Сессии" : "Sessions");
 			const tree = await draw();
@@ -1704,7 +1705,7 @@ it.each(["ru", "en"] as const)(
 		const providers = await draw();
 		const note = language === "ru" ? "Неполные данные" : "Partial usage.";
 		const v = textValues(providers).join(" ");
-		expect(v).toContain(note);
+		expect(v).not.toContain(note);
 		expect(v).toContain("$2.00 · 17");
 		expect(v).not.toMatch(/\$102|0 tokens|0 токен/);
 		pressButton(providers, language === "ru" ? "Сессии" : "Sessions");
@@ -2382,7 +2383,9 @@ it.each(["Providers", "Sessions"])(
 		});
 		if (tab === "Sessions") pressButton(await draw(), tab);
 		const failed = await draw();
-		expect(textValues(failed).join(" ")).toContain("Partial usage.");
+		if (tab === "Sessions")
+			expect(textValues(failed).join(" ")).toContain("Partial usage.");
+		else expect(textValues(failed).join(" ")).not.toContain("Partial usage.");
 		pressButton(failed, "Refresh");
 		expect(textValues(await draw())).not.toContain("Refresh");
 		expect(calls).toHaveLength(3);
@@ -2390,7 +2393,9 @@ it.each(["Providers", "Sessions"])(
 		release?.();
 		const result = textValues(await draw());
 		expect(calls).toHaveLength(4);
-		expect(result.join(" ")).toContain("Partial usage.");
+		if (tab === "Sessions")
+			expect(result.join(" ")).toContain("Partial usage.");
+		else expect(result.join(" ")).not.toContain("Partial usage.");
 		expect(result).not.toContain("Refresh");
 	},
 );
@@ -2469,7 +2474,7 @@ it("does not retry or cache a truncated account scan", async () => {
 		},
 	});
 	const values = textValues(await draw());
-	expect(values.join(" ")).toContain("Partial usage.");
+	expect(values.join(" ")).not.toContain("Partial usage.");
 	expect(values).not.toContain("Refresh");
 	expect(calls).toHaveLength(65);
 	close();
