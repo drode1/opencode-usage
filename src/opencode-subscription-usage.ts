@@ -275,27 +275,30 @@ export function parseClaudeQuotas(value: unknown): QuotaRow[] {
 			timestamp(bucket.resets_at),
 		);
 	});
-	if (legacy.length) return legacy;
-	if (!Array.isArray(payload.limits)) return [];
-	return payload.limits.flatMap((entry) => {
+	const rows = [...legacy];
+	for (const entry of Array.isArray(payload.limits) ? payload.limits : []) {
 		const limit = record(entry);
-		const percent = number(limit.percent);
-		const kind = typeof limit.kind === "string" ? limit.kind : "";
-		const scope = record(limit.scope);
-		const model = record(scope.model).display_name;
+		const model = record(record(limit.scope).model).display_name;
 		const label =
-			kind === "session"
+			limit.kind === "session"
 				? "5-hour limit"
-				: typeof model === "string" && model
-					? `Weekly ${model} limit`
-					: "Weekly limit";
-		return percentage(
-			label,
-			kind === "session" ? "5h" : "7d",
-			percent,
-			timestamp(limit.resets_at),
+				: limit.kind === "weekly_all"
+					? "Weekly limit"
+					: limit.kind === "weekly_scoped" && typeof model === "string" && model
+						? `Weekly ${model} limit`
+						: undefined;
+		// A legacy window already covers its `limits` twin.
+		if (!label || rows.some((row) => row.label === label)) continue;
+		rows.push(
+			...percentage(
+				label,
+				limit.kind === "session" ? "5h" : "7d",
+				limit.percent,
+				timestamp(limit.resets_at),
+			),
 		);
-	});
+	}
+	return rows;
 }
 
 function tokenClaims(access: string): Record<string, unknown> {
@@ -603,7 +606,7 @@ function claudeHeaders(access: string): Record<string, string> {
 function isClaudeUsage(payload: Record<string, unknown>) {
 	return (
 		CLAUDE_WINDOWS.some(([key]) => key in payload) ||
-		Array.isArray(payload.limits)
+		parseClaudeQuotas(payload).length > 0
 	);
 }
 
