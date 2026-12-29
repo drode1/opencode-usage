@@ -61,7 +61,7 @@ jobs:
     outputs:
       revision: ${{ steps.revision.outputs.sha }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.TAG && format('refs/tags/{0}', env.TAG) || github.sha }}
           persist-credentials: false
@@ -71,10 +71,10 @@ jobs:
           if [ -n "$TAG" ]; then
             test "v$(node -p 'require("./package.json").version')" = "$TAG"
           fi
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
-      - uses: oven-sh/setup-bun@v2
+          node-version: 26
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         if: github.event.repository.name == 'opencode-fleet'
         with:
           bun-version: "1.4.5"
@@ -83,7 +83,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y shfmt
       - name: Get tests for source-free release tags
         if: env.TAG != '' && (github.event.repository.name == 'opencode-claude-code' || github.event.repository.name == 'opencode-guards' || github.event.repository.name == 'opencode-hindsight')
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           path: .release-tests
@@ -166,7 +166,7 @@ jobs:
             name=$(basename "$(dirname "$manifest")")
             (cd plugins && zip -qr "$out/${name}-rune-plugin-${TAG}.zip" "$name")
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.TAG != ''
         with:
           name: packages
@@ -184,7 +184,7 @@ jobs:
       group: release-${{ needs.select.outputs.tag }}
       cancel-in-progress: false
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: packages
           path: out

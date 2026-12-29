@@ -90,7 +90,7 @@ jobs:
     permissions:
       contents: write
     container:
-      image: node:24-bookworm
+      image: node:26-bookworm
     steps:
       - name: Install system tools
         run: |
