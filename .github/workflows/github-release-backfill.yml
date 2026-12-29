@@ -1,0 +1,89 @@
+name: Backfill GitHub Releases
+
+# One-time, idempotent backfill of GitHub release entries only. It never creates assets.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  backfill:
+    if: github.server_url == 'https://github.com' && github.repository == 'drode1/opencode-usage'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create missing release entries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          API: ${{ github.api_url }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import urllib.error
+          import urllib.request
+
+          api = os.environ["API"]
+          repository = os.environ["REPOSITORY"]
+          token = os.environ["GH_TOKEN"]
+          headers = {
+              "Accept": "application/vnd.github+json",
+              "Authorization": f"Bearer {token}",
+              "User-Agent": "opencode-usage-release-backfill",
+              "X-GitHub-Api-Version": "2022-11-28",
+          }
+
+          def request(path, method="GET", payload=None):
+              body = None if payload is None else json.dumps(payload).encode()
+              request = urllib.request.Request(
+                  api + path, data=body, headers=headers, method=method
+              )
+              try:
+                  with urllib.request.urlopen(request, timeout=60) as response:
+                      return response.status, json.load(response) if response.length else None
+              except urllib.error.HTTPError as error:
+                  detail = error.read(512).decode("utf-8", "replace")
+                  raise RuntimeError(f"{method} {path}: HTTP {error.code}: {detail}") from error
+
+          def pages(path):
+              result = []
+              for page in range(1, 100):
+                  batch = request(f"{path}?per_page=100&page={page}")[1]
+                  result.extend(batch)
+                  if len(batch) < 100:
+                      return result
+              raise RuntimeError("pagination safety bound exceeded")
+
+          tags = {
+              tag["name"]: tag["commit"]["sha"]
+              for tag in pages(f"/repos/{repository}/tags")
+              if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag["name"])
+          }
+          releases = {
+              release["tag_name"]
+              for release in pages(f"/repos/{repository}/releases")
+          }
+          for tag in sorted(set(tags) - releases):
+              status, _ = request(
+                  f"/repos/{repository}/releases",
+                  method="POST",
+                  payload={
+                      "tag_name": tag,
+                      "target_commitish": tags[tag],
+                      "name": tag,
+                      "body": "",
+                      "draft": False,
+                      "prerelease": False,
+                      "generate_release_notes": False,
+                      "make_latest": "false",
+                  },
+              )
+              if status not in (201,):
+                  raise RuntimeError(f"unexpected create status for {tag}: {status}")
+              print(f"created {tag}")
+          print(f"release entries present: {len(releases | set(tags))}")
+          PY

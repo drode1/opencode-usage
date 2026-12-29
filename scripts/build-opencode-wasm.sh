@@ -14,7 +14,7 @@ fi
 
 # Only the transfer steps see the payload. The post-bump bundle checks the
 # staged file against the same Validate output before publication.
-unset GITHUB_TOKEN FORGEJO_TOKEN
+unset GITHUB_TOKEN
 exec node --input-type=module - "${1:-bundle}" <<'JS'
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
