@@ -2,7 +2,7 @@
 
 ## Область проекта
 
-Репозиторий содержит OpenCode-код плагина Usage: серверный пакет `src/opencode-server.ts` регистрирует RPC квот подписок, `plugins/usage-insights` — нативный плагин Rune Desktop.
+Репозиторий содержит OpenCode-код плагина Usage: серверный пакет `src/opencode-server.ts` регистрирует RPC квот подписок, `plugins/usage-insights` — нативный плагин OpenCode Desktop.
 
 Не добавляйте в этот репозиторий OMP-точку входа, marketplace или чтение omp-сессий. OMP-расширение находится в соседнем репозитории `usage-extension`.
 
@@ -14,7 +14,7 @@
 npm run check
 ```
 
-Агрегатор запускает lint, typecheck, сборку WASM, тесты и `version:check`. Тесты не должны собирать проект повторно. Отдельная проверка манифеста и типов плагина Rune требует сети: `npm run check:rune`.
+Агрегатор запускает lint, typecheck, сборку WASM, тесты и `version:check`. Тесты не должны собирать проект повторно. Отдельная проверка манифеста и типов плагина OpenCode требует сети: `npm run check:opencode`.
 
 ## Версии и выпуск
 
@@ -25,4 +25,4 @@ npm run check
 Rust собирается закреплённым toolchain из `rust-toolchain.toml` с целью `wasm32-unknown-unknown`; `scripts/build-opencode-wasm.sh` не должен искать Docker или другой запасной toolchain.
 
 GitHub — первичный репозиторий: релизы публикуются на GitHub, а Forgejo получает git через read-only mirror. Обработка релизов в Forgejo ожидает отдельного решения оператора; не заявляйте и не добавляйте активного Forgejo-side publisher. Файл `.forgejo/workflows/ci.yml` выполняет только проверки и не меняет версии, не создаёт теги и не публикует релизы. GitHub release automation запускается вручную и требует SemVer-повышение, ожидаемую базовую версию и обоснование.
-- Сборка называется `bundle`. Не добавляй в `package.json` скрипты `build`, `prepare`, `prepack`, `install`, `preinstall`, `postinstall`: при установке из Git npm тогда запускает вложенный `npm install`, а Rune его не выполняет и не загружает плагин.
+- Сборка называется `bundle`. Не добавляй в `package.json` скрипты `build`, `prepare`, `prepack`, `install`, `preinstall`, `postinstall`: при установке из Git npm тогда запускает вложенный `npm install`, а OpenCode его не выполняет и не загружает плагин.

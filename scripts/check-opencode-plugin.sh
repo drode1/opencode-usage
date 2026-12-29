@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 rev=7939c5a66431cc79db94c6ac9cd72071d1ff28d9
-base=https://raw.githubusercontent.com/anomalyco/opencode-rune/$rev/plugins
+base=https://raw.githubusercontent.com/anomalyco/opencode/$rev/plugins
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/types"

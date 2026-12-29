@@ -7,7 +7,7 @@
 
 > **Disclaimer.** This is an independent plugin. It is not affiliated with, endorsed by or maintained by the OpenCode project or Anomaly.
 
-A usage plugin for OpenCode: the **Usage** window in Rune Desktop and a server RPC with subscription quotas for Cursor, Grok Bot, Codex, Claude and OpenCode. Go and Console limits are read per connection without changing the active workspace. Release tags `vX.Y.Z` point to a commit with the built `dist/` (`usage.wasm`).
+A usage plugin for OpenCode: the **Usage** window in OpenCode Desktop and a server RPC with subscription quotas for Cursor, Grok Bot, Codex, Claude and OpenCode. Go and Console limits are read per connection without changing the active workspace. Release tags `vX.Y.Z` point to a commit with the built `dist/` (`usage.wasm`).
 
 **Grok Bot.** With the browser sign-in of the [Grok Bot plugin](https://github.com/drode1/opencode-grok-bot), its card shows the limits of the whole Grok Build (formerly Cursor) account, not of bots alone. Grok Bot reports no tokens or cost, so the card counts replies in OpenCode chats, including those copied from the Grok Bot app; Grok Bot chats do not appear on the Sessions tab. The desktop app login gives no limits, only reply counts.
 
@@ -23,13 +23,13 @@ For an optional estimate, place `usage-estimate.json` beside `opencode.db` with 
 
 ## Contents
 
-- `plugins/usage-insights`: native Rune Desktop plugin.
+- `plugins/usage-insights`: native OpenCode Desktop plugin.
 - `src/opencode-server.ts`: OpenCode server package with the RPC `my-usage-subscriptions` and `@eremezov/opencode-usage.subscriptions` (methods `quotas` and `applyReset`).
 - `rust/usage.rs`: WASM aggregation of usage by model and provider.
 
 ## Install
 
-**Rune, Usage.** The package exports `plugins/usage-insights/plugin.toml` as `./gui-experimental`. Skip manual installation if the Git package is active. Manual installation: Download `usage-insights-rune-plugin-vX.Y.Z.zip` from [Releases](https://github.com/drode1/opencode-usage/releases) or take `plugins/usage-insights` from the tag, and copy the whole folder to `<data>/plugins/usage-insights`. On macOS `<data>` is `~/Library/Application Support/rune-opencode`. Allow the plugin on first start and grant `server-write`: Rune needs it for RPC calls over POST. Spending a rate limit reset (Codex or Claude) still asks for its own confirmation. Each limit shows the date its window ends and the time left until then.
+**OpenCode, Usage.** The package exports `plugins/usage-insights/plugin.toml` as `./gui-experimental`. Skip manual installation if the Git package is active. Manual installation: Download `usage-insights-opencode-plugin-vX.Y.Z.zip` from [Releases](https://github.com/drode1/opencode-usage/releases) or take `plugins/usage-insights` from the tag, and copy the whole folder to `<data>/plugins/usage-insights`. On macOS `<data>` is `~/Library/Application Support/opencode`. Allow the plugin on first start and grant `server-write`: OpenCode needs it for RPC calls over POST. Spending a rate limit reset (Codex or Claude) still asks for its own confirmation. Each limit shows the date its window ends and the time left until then.
 
 **Server package.** Pin an exact tag in `opencode.json`, then restart OpenCode:
 
@@ -44,7 +44,7 @@ For an optional estimate, place `usage-estimate.json` beside `opencode.db` with 
 ```sh
 npm ci
 npm run check        # lint, typecheck, WASM build, tests, version:check
-npm run check:rune   # Rune plugin manifest and types
+npm run check:opencode   # OpenCode plugin manifest and types
 ```
 
 The Rust build needs the toolchain pinned in `rust-toolchain.toml` with `wasm32-unknown-unknown`.

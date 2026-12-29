@@ -114,4 +114,4 @@ const subscriptionRpc = (id: string) =>
 export const SubscriptionUsage = subscriptionRpc(
 	"@eremezov/opencode-usage.subscriptions",
 );
-export const RuneSubscriptions = subscriptionRpc("my-usage-subscriptions");
+export const OpenCodeSubscriptions = subscriptionRpc("my-usage-subscriptions");

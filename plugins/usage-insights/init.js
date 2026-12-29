@@ -7,7 +7,7 @@ const tabs = ["Providers", "Sessions", "Activity"];
 const GROK = "grok-bot";
 const { calendar, localDay, activityRanges } = require("./activity");
 
-// One scan per window. Rune returns both text and json even for an async
+// One scan per window. OpenCode returns both text and json even for an async
 // request, so only this compact RPC may supply history to the window.
 const SESSION_PAGE = 50;
 const PARTIAL = "Partial usage. Some history is unavailable.";

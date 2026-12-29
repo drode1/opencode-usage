@@ -1,7 +1,7 @@
 import { Plugin } from "@opencode/plugin";
 import { usagePrices } from "./model-prices.js";
 import {
-	RuneSubscriptions,
+	OpenCodeSubscriptions,
 	SubscriptionUsage,
 } from "./opencode-subscription-rpc.js";
 import {
@@ -14,7 +14,7 @@ import { UsageHistory } from "./usage-history-rpc.js";
 export default Plugin.define({
 	id: "usage",
 	async setup(ctx) {
-		for (const rpc of [SubscriptionUsage, RuneSubscriptions])
+		for (const rpc of [SubscriptionUsage, OpenCodeSubscriptions])
 			await ctx.rpc.register(rpc, {
 				applyReset: (input, { signal }) =>
 					applyReset(ctx.integration, input, signal),

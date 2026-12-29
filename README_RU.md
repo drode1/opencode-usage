@@ -7,7 +7,7 @@
 
 > **Дисклеймер.** Это независимый плагин. Он не связан с проектом OpenCode и компанией Anomaly, не одобрен и не поддерживается ими.
 
-Плагин Usage для OpenCode: окно **Usage** в Rune Desktop и серверный RPC квот подписок Cursor, Grok Bot, Codex, Claude и OpenCode. Лимиты Go и Console запрашиваются отдельно для каждого подключения без смены активного рабочего пространства. Теги выпуска `vX.Y.Z` указывают на коммит с собранным `dist/` (`usage.wasm`).
+Плагин Usage для OpenCode: окно **Usage** в OpenCode Desktop и серверный RPC квот подписок Cursor, Grok Bot, Codex, Claude и OpenCode. Лимиты Go и Console запрашиваются отдельно для каждого подключения без смены активного рабочего пространства. Теги выпуска `vX.Y.Z` указывают на коммит с собранным `dist/` (`usage.wasm`).
 
 **Grok Bot.** При входе через браузер в [плагине Grok Bot](https://github.com/drode1/opencode-grok-bot) карточка показывает лимиты всего аккаунта Grok Build (бывший Cursor), а не только ботов. Токены и стоимость Grok Bot не отдаёт, поэтому карточка считает ответы в чатах OpenCode, включая скопированные из приложения Grok Bot; на вкладке «Сессии» чатов Grok Bot нет. При входе через приложение лимитов нет, только счётчик ответов.
 
@@ -23,13 +23,13 @@
 
 ## Состав
 
-- `plugins/usage-insights` — нативный плагин Rune Desktop.
+- `plugins/usage-insights` — нативный плагин OpenCode Desktop.
 - `src/opencode-server.ts` — серверный пакет OpenCode: RPC `my-usage-subscriptions` и `@eremezov/opencode-usage.subscriptions` с методами `quotas` и `applyReset`.
 - `rust/usage.rs` — WASM-свёртка расхода по моделям и провайдерам.
 
 ## Установка
 
-**Rune, Usage.** Пакет подключает `./gui-experimental` через `plugins/usage-insights/plugin.toml`. Если плагин уже загружен из Git, не ставьте вторую копию. Для ручной установки: Скачайте `usage-insights-rune-plugin-vX.Y.Z.zip` из [Releases](https://github.com/drode1/opencode-usage/releases) или возьмите `plugins/usage-insights` из тега и скопируйте папку целиком в `<data>/plugins/usage-insights`. В macOS `<data>` — `~/Library/Application Support/rune-opencode`. При первом запуске подтвердите включение плагина и разрешение `server-write`: Rune требует его для вызовов RPC через POST. Использование сброса лимитов (Codex или Claude) по-прежнему требует отдельного подтверждения. У каждого лимита видно, когда закончится текущее окно и сколько до этого осталось.
+**OpenCode, Usage.** Пакет подключает `./gui-experimental` через `plugins/usage-insights/plugin.toml`. Если плагин уже загружен из Git, не ставьте вторую копию. Для ручной установки: Скачайте `usage-insights-opencode-plugin-vX.Y.Z.zip` из [Releases](https://github.com/drode1/opencode-usage/releases) или возьмите `plugins/usage-insights` из тега и скопируйте папку целиком в `<data>/plugins/usage-insights`. В macOS `<data>` — `~/Library/Application Support/opencode`. При первом запуске подтвердите включение плагина и разрешение `server-write`: OpenCode требует его для вызовов RPC через POST. Использование сброса лимитов (Codex или Claude) по-прежнему требует отдельного подтверждения. У каждого лимита видно, когда закончится текущее окно и сколько до этого осталось.
 
 **Серверный пакет.** Закрепите точный тег в `opencode.json` и перезапустите OpenCode:
 
@@ -44,7 +44,7 @@
 ```sh
 npm ci
 npm run check        # lint, typecheck, сборка WASM, тесты, version:check
-npm run check:rune   # манифест и типы плагина Rune
+npm run check:opencode   # манифест и типы плагина OpenCode
 ```
 
 Для Rust-сборки нужен toolchain из `rust-toolchain.toml` с `wasm32-unknown-unknown`.

@@ -698,36 +698,36 @@ it("выбирает для сброса ближайшую дату, а без 
 	expect(firstResetExpiry([{ expiresAt: 10 }], 50)).toBe(0);
 });
 
-type RuneNode = {
+type OpenCodeNode = {
 	type: string;
 	props: Record<string, unknown>;
-	children: RuneNode[];
+	children: OpenCodeNode[];
 	value?: string;
 };
 
-function runeNode(
+function opencodeNode(
 	type: string,
 	props: Record<string, unknown> = {},
 	children: unknown[] = [],
 	value?: string,
-): RuneNode {
+): OpenCodeNode {
 	return {
 		type,
 		props,
 		children: children.filter(
-			(child): child is RuneNode =>
+			(child): child is OpenCodeNode =>
 				typeof child === "object" && child !== null && "type" in child,
 		),
 		...(value === undefined ? {} : { value }),
 	};
 }
 
-function walk(node: RuneNode, visit: (current: RuneNode) => void) {
+function walk(node: OpenCodeNode, visit: (current: OpenCodeNode) => void) {
 	visit(node);
 	for (const child of node.children) walk(child, visit);
 }
 
-function textValues(node: RuneNode): string[] {
+function textValues(node: OpenCodeNode): string[] {
 	const values: string[] = [];
 	walk(node, (current) => {
 		if (current.type === "text" && current.value !== undefined)
@@ -741,12 +741,12 @@ function textValues(node: RuneNode): string[] {
 	return values;
 }
 
-function firstText(node: RuneNode): string {
+function firstText(node: OpenCodeNode): string {
 	return textValues(node)[0] ?? "";
 }
 
-function cards(node: RuneNode): RuneNode[] {
-	const found: RuneNode[] = [];
+function cards(node: OpenCodeNode): OpenCodeNode[] {
+	const found: OpenCodeNode[] = [];
 	walk(node, (current) => {
 		if (
 			current.type === "col" &&
@@ -758,13 +758,13 @@ function cards(node: RuneNode): RuneNode[] {
 	return found;
 }
 
-function bars(card: RuneNode): string[] {
+function bars(card: OpenCodeNode): string[] {
 	return textValues(card).filter((value) =>
 		/ · \d+% (used|использовано)$/.test(value),
 	);
 }
 
-function hasDate(card: RuneNode, at: number): boolean {
+function hasDate(card: OpenCodeNode, at: number): boolean {
 	return textValues(card).some((value) => value.startsWith(`D${at} `));
 }
 
@@ -805,7 +805,7 @@ const grokStats = ["work", "home"].map((id, index) => ({
 
 it("shows Grok Bot account limits with reply counts instead of tokens", async () => {
 	const historyCalls: HistoryInput[] = [];
-	const { draw } = createRuneProviders({
+	const { draw } = createOpenCodeProviders({
 		statsModels: grokStats,
 		historyCalls,
 		quotas: [
@@ -843,7 +843,7 @@ it("shows Grok Bot account limits with reply counts instead of tokens", async ()
 it.each(["en", "ru"])(
 	"counts Grok Bot replies without a quota on language %s",
 	async (language) => {
-		const { draw } = createRuneProviders({
+		const { draw } = createOpenCodeProviders({
 			language: language as "en" | "ru",
 			statsModels: grokStats,
 			quotas: [],
@@ -858,7 +858,7 @@ it.each(["en", "ru"])(
 );
 
 it("shows CpeopleTeam AI spend and explains unavailable account quotas", async () => {
-	const { draw } = createRuneProviders({
+	const { draw } = createOpenCodeProviders({
 		connected: [{ id: "cpeopleteam", name: "CpeopleTeam AI" }],
 		quotas: [],
 		statsModels: [
@@ -896,7 +896,7 @@ it("shows the previous result at once on reopen and refreshes it in the backgrou
 	let used = 40;
 	let tokens = 17;
 	let now = Date.UTC(2026, 11, 10, 12);
-	const { draw, close } = createRuneProviders({
+	const { draw, close } = createOpenCodeProviders({
 		clock: () => now,
 		quotas: [],
 		resources: () => resources,
@@ -963,7 +963,7 @@ it("shows the previous result at once on reopen and refreshes it in the backgrou
 it("keeps the accounts on screen when their quotas expire in an open panel", async () => {
 	let now = Date.UTC(2026, 11, 10, 12);
 	let slow = false;
-	const { draw } = createRuneProviders({
+	const { draw } = createOpenCodeProviders({
 		clock: () => now,
 		quotas: [],
 		quotaRpc: async () =>
@@ -992,7 +992,7 @@ it("keeps the accounts on screen when their quotas expire in an open panel", asy
 it("keeps the previous result and says so when the background refresh fails", async () => {
 	let broken = false;
 	let now = Date.UTC(2026, 11, 10, 12);
-	const { draw, close } = createRuneProviders({
+	const { draw, close } = createOpenCodeProviders({
 		clock: () => now,
 		quotas: [],
 		quotaRpc: async () =>
@@ -1045,7 +1045,7 @@ it("keeps the previous result and says so when the background refresh fails", as
 	expect(text.join(" ")).toContain("HTTP 403");
 });
 
-function createRuneProviders(options: {
+function createOpenCodeProviders(options: {
 	limits?: unknown;
 	limitsError?: boolean;
 	offset?: number;
@@ -1089,28 +1089,28 @@ function createRuneProviders(options: {
 		);
 	const ui = {
 		row(props: Record<string, unknown>, children: unknown[] = []) {
-			return runeNode("row", props, children);
+			return opencodeNode("row", props, children);
 		},
 		col(props: Record<string, unknown>, children: unknown[] = []) {
-			return runeNode("col", props, children);
+			return opencodeNode("col", props, children);
 		},
 		text(value: string, props: Record<string, unknown> = {}) {
-			return runeNode("text", props, [], String(value));
+			return opencodeNode("text", props, [], String(value));
 		},
 		box(props: Record<string, unknown>, children: unknown[] = []) {
-			return runeNode("box", props, children);
+			return opencodeNode("box", props, children);
 		},
 		button(props: Record<string, unknown>) {
-			return runeNode("button", props);
+			return opencodeNode("button", props);
 		},
 		select(props: Record<string, unknown>) {
-			return runeNode("select", props);
+			return opencodeNode("select", props);
 		},
 		icon(id: string, props: Record<string, unknown> = {}) {
-			return runeNode("icon", { ...props, id });
+			return opencodeNode("icon", { ...props, id });
 		},
 		divider() {
-			return runeNode("divider");
+			return opencodeNode("divider");
 		},
 		hex(color: string) {
 			return color;
@@ -1296,7 +1296,7 @@ function createRuneProviders(options: {
 				format === "monthDayYear" ? `D${at}` : `T${at}`,
 		},
 	};
-	let render: ((view: unknown, props: unknown) => RuneNode) | undefined;
+	let render: ((view: unknown, props: unknown) => OpenCodeNode) | undefined;
 	let closePanel: (() => void) | undefined;
 	let nextTimer = 1;
 	const pendingTimers = new Map<number, { fn: () => void; ms: number }>();
@@ -1306,7 +1306,7 @@ function createRuneProviders(options: {
 		BindHotState() {},
 		AddSlot: () => ({ Refresh() {} }),
 		AddPanel(panel: {
-			render: (view: unknown, props: unknown) => RuneNode;
+			render: (view: unknown, props: unknown) => OpenCodeNode;
 			onClose: () => void;
 		}) {
 			render = panel.render;
@@ -1367,7 +1367,7 @@ function createRuneProviders(options: {
 it("сохраняет точные итоги 23 392 сессий и 75 МиБ сообщений при лимите кучи 64 МиБ", () => {
 	const child = spawnSync(
 		process.execPath,
-		["--max-heap-size=64", "test/rune-usage-memory.mjs"],
+		["--max-heap-size=64", "test/opencode-usage-memory.mjs"],
 		{ encoding: "utf8", timeout: 15000 },
 	);
 	expect(child.status, child.error?.message ?? child.stderr).toBe(0);
@@ -1377,7 +1377,7 @@ it("читает историю без Resource, суммирует обе ст�
 	const now = Date.UTC(2026, 11, 10, 12);
 	const yesterday = now - 86400000;
 	const requests: HistoryInput[] = [];
-	const { draw } = createRuneProviders({
+	const { draw } = createOpenCodeProviders({
 		now,
 		quotas: [],
 		historyCalls: requests,
@@ -1413,7 +1413,7 @@ it("читает историю без Resource, суммирует обе ст�
 			};
 		},
 	});
-	function press(tree: RuneNode, label: string) {
+	function press(tree: OpenCodeNode, label: string) {
 		let fn: unknown;
 		walk(tree, (n) => {
 			if (n.props.text === label) fn = n.props.onPress;
@@ -1448,7 +1448,7 @@ it("читает историю без Resource, суммирует обе ст�
 it("повторяет запрос квот с каталогом проекта и кэширует успешный ответ", async () => {
 	const timers: Array<() => void> = [];
 	let calls = 0;
-	const { draw } = createRuneProviders({
+	const { draw } = createOpenCodeProviders({
 		quotas: [],
 		timers,
 		quotaRpc: async () => {
@@ -1470,9 +1470,9 @@ it("повторяет запрос квот с каталогом проект�
 	expect(timers).toHaveLength(0);
 });
 
-it("показывает отказ Rune до отправки RPC без повторного POST", async () => {
+it("показывает отказ OpenCode до отправки RPC без повторного POST", async () => {
 	const timers: Array<() => void> = [];
-	const { draw } = createRuneProviders({
+	const { draw } = createOpenCodeProviders({
 		quotas: [],
 		timers,
 		quotaRpc: async () => {
@@ -1490,7 +1490,7 @@ it("показывает отказ Rune до отправки RPC без пов
 it("отменяет отложенный повтор при закрытии панели", async () => {
 	const timers: Array<() => void> = [];
 	let retries = 0;
-	const { draw, close } = createRuneProviders({
+	const { draw, close } = createOpenCodeProviders({
 		quotas: [],
 		timers,
 		quotaRpc: async () => ({ ok: false, status: 500 }),
@@ -1505,7 +1505,7 @@ it("отменяет отложенный повтор при закрытии �
 it("ограничивает повтор квот и скрывает содержимое ошибки", async () => {
 	const timers: Array<() => void> = [];
 	let retries = 0;
-	const { draw } = createRuneProviders({
+	const { draw } = createOpenCodeProviders({
 		quotas: [],
 		timers,
 		language: "ru",
@@ -1537,7 +1537,7 @@ it("ограничивает повтор квот и скрывает соде�
 it("не повторяет отказ в доступе и обновляет квоты вручную", async () => {
 	const timers: Array<() => void> = [];
 	let calls = 0;
-	const { draw } = createRuneProviders({
+	const { draw } = createOpenCodeProviders({
 		quotas: [],
 		timers,
 		quotaRpc: async () =>
@@ -1561,7 +1561,7 @@ it("не повторяет отказ в доступе и обновляет �
 	expect(textValues(await draw())).not.toContain("Refresh");
 });
 it("оценивает неоплаченную провайдером работу аккаунта по прайсу models.dev", async () => {
-	const { draw } = createRuneProviders({
+	const { draw } = createOpenCodeProviders({
 		quotas: [
 			openaiAccount("priced", "conn-aaaaaa", "acct-a", [
 				quotaRow("Codex", 10, Date.UTC(2026, 11, 11)),
@@ -1582,7 +1582,7 @@ it("оценивает неоплаченную провайдером рабо�
 	expect(textValues(card)).toContain("$17.00 · 17 tokens");
 });
 
-function pressButton(tree: RuneNode, text: string) {
+function pressButton(tree: OpenCodeNode, text: string) {
 	let fn: unknown;
 	walk(tree, (n) => {
 		if (n.props.text === text) fn = n.props.onPress;
@@ -1596,7 +1596,7 @@ it.each(["ru", "en"] as const)(
 	async (language) => {
 		const historyCalls: HistoryInput[] = [];
 		const requests: string[] = [];
-		const { draw, close } = createRuneProviders({
+		const { draw, close } = createOpenCodeProviders({
 			language,
 			historyCalls,
 			requests,
@@ -1641,7 +1641,7 @@ it.each(["ru", "en"] as const)(
 it.each(["ru", "en"] as const)(
 	"keeps known sums on partial results and failed continuations (%s)",
 	async (language) => {
-		const { draw } = createRuneProviders({
+		const { draw } = createOpenCodeProviders({
 			language,
 			quotas: [openaiAccount("fixture", "conn-aaaaaa", "a", [])],
 			history: ({ days, cursor }) => {
@@ -1721,7 +1721,7 @@ it.each(["ru", "en"] as const)(
 	async (language) => {
 		const requests: string[] = [];
 		let state = "loading";
-		const { draw, session } = createRuneProviders({
+		const { draw, session } = createOpenCodeProviders({
 			language,
 			requests,
 			quotas: [],
@@ -1785,7 +1785,7 @@ it.each(["ru", "en"] as const)(
 it.each(["ru", "en"] as const)(
 	"keeps known parts of incomplete rows and never prices an unknown cost (%s)",
 	async (language) => {
-		const { draw } = createRuneProviders({
+		const { draw } = createOpenCodeProviders({
 			language,
 			quotas: [openaiAccount("fixture", "conn-aaaaaa", "a", [])],
 			prices: [
@@ -1860,7 +1860,7 @@ it("serializes pending pages across rapid tabs, partial results, server, period 
 	const pending: Array<(page: unknown) => void> = [];
 	const calls: HistoryInput[] = [];
 	const owners: string[] = [];
-	const { draw, close, session } = createRuneProviders({
+	const { draw, close, session } = createOpenCodeProviders({
 		quotas: [openaiAccount("fixture", "conn-aaaaaa", "a", [])],
 		historyCalls: calls,
 		owners,
@@ -1938,7 +1938,7 @@ it("показывает итоги провайдера в карточках C
 	const resetA = Date.UTC(2026, 11, 13);
 	const resetB1 = Date.UTC(2026, 11, 10);
 	const resetB2 = Date.UTC(2026, 11, 17);
-	const { draw } = createRuneProviders({
+	const { draw } = createOpenCodeProviders({
 		now: Date.UTC(2026, 11, 9, 12),
 		quotas: [
 			openaiAccount(
@@ -1997,7 +1997,7 @@ it("показывает итоги провайдера в карточках C
 it("различает одинаковые метки аккаунтов по connectionId", async () => {
 	const first = Date.UTC(2026, 11, 11);
 	const second = Date.UTC(2026, 11, 12);
-	const { draw } = createRuneProviders({
+	const { draw } = createOpenCodeProviders({
 		quotas: [
 			openaiAccount("same", "conn-111111", "acct-1", [
 				quotaRow("Codex", 11, first),
@@ -2022,7 +2022,7 @@ it("различает одинаковые метки аккаунтов по c
 it("читает прежние квоты без идентификаторов connection", async () => {
 	const first = Date.UTC(2026, 11, 11);
 	const second = Date.UTC(2026, 11, 12);
-	const { draw } = createRuneProviders({
+	const { draw } = createOpenCodeProviders({
 		quotas: [
 			{
 				providerID: "openai",
@@ -2047,7 +2047,7 @@ it("читает прежние квоты без идентификаторов
 
 it("не показывает сбросы другого аккаунта при двух записях Codex", async () => {
 	const reset = Date.UTC(2026, 11, 17);
-	const { draw } = createRuneProviders({
+	const { draw } = createOpenCodeProviders({
 		quotas: [
 			openaiAccount(
 				"first",
@@ -2086,7 +2086,7 @@ it("не показывает сбросы другого аккаунта пр�
 });
 
 it("сохраняет раскладку одного аккаунта и Cursor", async () => {
-	const { draw } = createRuneProviders({
+	const { draw } = createOpenCodeProviders({
 		quotas: [
 			openaiAccount(
 				"solo",
@@ -2132,7 +2132,7 @@ it("сохраняет раскладку одного аккаунта и Curso
 it.each(["en", "ru"])(
 	"переводит подпись общих итогов провайдера на язык %s",
 	async (language) => {
-		const { draw } = createRuneProviders({
+		const { draw } = createOpenCodeProviders({
 			language: language as "en" | "ru",
 			quotas: [
 				openaiAccount("first", "conn-a", "acct-a", [
@@ -2158,7 +2158,7 @@ it.each(["en", "ru"])(
 it("reuses completed scans, expires them and isolates servers", async () => {
 	let now = Date.UTC(2026, 11, 10, 12);
 	const calls: HistoryInput[] = [];
-	const { draw, close, session } = createRuneProviders({
+	const { draw, close, session } = createOpenCodeProviders({
 		clock: () => now,
 		historyCalls: calls,
 		quotas: [openaiAccount("fixture", "conn-aaaaaa", "a", [])],
@@ -2217,7 +2217,7 @@ it("reuses completed scans, expires them and isolates servers", async () => {
 it("retries a failed scan on a later render without caching the failure", async () => {
 	let now = Date.UTC(2026, 11, 10, 12);
 	const calls: HistoryInput[] = [];
-	const { draw } = createRuneProviders({
+	const { draw } = createOpenCodeProviders({
 		clock: () => now,
 		quotas: [],
 		historyCalls: calls,
@@ -2254,7 +2254,7 @@ it("shows two OpenCode connections when the active workspace has no limits and a
 		null,
 		{ go: { weekly: { percent: 42 } }, budgets: [{ limit: 20, spent: 5 }] },
 	]) {
-		const { draw } = createRuneProviders({
+		const { draw } = createOpenCodeProviders({
 			limits,
 			quotas: [
 				{
@@ -2312,7 +2312,7 @@ it.each([
 				input: 100,
 				cost: 10,
 			};
-			const { draw } = createRuneProviders({
+			const { draw } = createOpenCodeProviders({
 				language,
 				quotas: [
 					openaiAccount("one", "conn-a", "a", []),
@@ -2358,7 +2358,7 @@ it.each(["Providers", "Sessions"])(
 	async (tab) => {
 		const calls: HistoryInput[] = [];
 		let release: (() => void) | undefined;
-		const { draw } = createRuneProviders({
+		const { draw } = createOpenCodeProviders({
 			quotas:
 				tab === "Sessions" ? [] : [openaiAccount("one", "conn-a", "a", [])],
 			historyCalls: calls,
@@ -2402,7 +2402,7 @@ it.each(["Providers", "Sessions"])(
 
 it("waits for history before offering a retry for failed limits", async () => {
 	let release: ((value: unknown) => void) | undefined;
-	const { draw } = createRuneProviders({
+	const { draw } = createOpenCodeProviders({
 		quotas: [openaiAccount("one", "conn-a", "a", [])],
 		limitsError: true,
 		history: () =>
@@ -2425,7 +2425,7 @@ it("invalidates a reopened snapshot at local midnight and on account changes", a
 	let now = midnight - 1000;
 	const calls: HistoryInput[] = [];
 	const quotas = [openaiAccount("one", "conn-a", "a", [])];
-	const { draw, close } = createRuneProviders({
+	const { draw, close } = createOpenCodeProviders({
 		quotas,
 		clock: () => now,
 		offset: 10800,
@@ -2448,7 +2448,7 @@ it("invalidates a reopened snapshot at local midnight and on account changes", a
 
 it("does not retry or cache a truncated account scan", async () => {
 	const calls: HistoryInput[] = [];
-	const { draw, close } = createRuneProviders({
+	const { draw, close } = createOpenCodeProviders({
 		quotas: [openaiAccount("one", "conn-a", "a", [])],
 		historyCalls: calls,
 		history: ({ cursor }) => {
@@ -2484,7 +2484,7 @@ it("does not retry or cache a truncated account scan", async () => {
 
 it("retries a price RPC failure but accepts an empty catalog", async () => {
 	let requests = 0;
-	const { draw } = createRuneProviders({
+	const { draw } = createOpenCodeProviders({
 		quotas: [openaiAccount("one", "conn-aaaaaa", "a", [])],
 		priceRpc: async () => {
 			if (++requests === 1) throw Error("private");
@@ -2508,7 +2508,7 @@ it("показывает сбросы любого провайдера, кот�
 	const now = Date.UTC(2026, 11, 10, 12);
 	const resetCalls: unknown[] = [];
 	const dialogs: string[] = [];
-	const { draw } = createRuneProviders({
+	const { draw } = createOpenCodeProviders({
 		now,
 		confirm: true,
 		resetCalls,
@@ -2628,7 +2628,7 @@ it("shows the extension as Usage in the manifest and both locales", () => {
 	}
 });
 
-function resetTone(card: RuneNode) {
+function resetTone(card: OpenCodeNode) {
 	const red: string[] = [];
 	let dot = false;
 	walk(card, (node) => {
@@ -2641,7 +2641,7 @@ function resetTone(card: RuneNode) {
 
 it("показывает обратный отсчёт до первого несгоревшего сброса и подсвечивает близкий срок", async () => {
 	const now = Date.UTC(2026, 11, 10, 12);
-	const { draw } = createRuneProviders({
+	const { draw } = createOpenCodeProviders({
 		now,
 		quotas: [
 			openaiAccount("soon", "conn-soon", "acct-soon", [], {
@@ -2688,7 +2688,7 @@ it("показывает обратный отсчёт до первого не�
 it("обновляет обратный отсчёт, пока открыта вкладка Providers, и снимает таймер при закрытии", async () => {
 	let now = Date.UTC(2026, 11, 10, 12);
 	const resetTimers: Array<() => void> = [];
-	const { draw, close } = createRuneProviders({
+	const { draw, close } = createOpenCodeProviders({
 		clock: () => now,
 		resetTimers,
 		quotas: [
@@ -2717,7 +2717,7 @@ it("обновляет обратный отсчёт, пока открыта в
 
 it("показывает русский обратный отсчёт сбросов", async () => {
 	const now = Date.UTC(2026, 11, 10, 12);
-	const { draw } = createRuneProviders({
+	const { draw } = createOpenCodeProviders({
 		now,
 		language: "ru",
 		quotas: [

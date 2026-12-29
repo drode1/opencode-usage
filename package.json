@@ -8,7 +8,7 @@
 		"./gui-experimental": "./plugins/usage-insights/plugin.toml"
 	},
 	"scripts": {
-		"check:rune": "sh scripts/check-rune-plugin.sh",
+		"check:opencode": "sh scripts/check-opencode-plugin.sh",
 		"bundle": "sh scripts/build-opencode-wasm.sh",
 		"test": "vitest run",
 		"lint": "biome check .",
