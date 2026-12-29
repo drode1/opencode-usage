@@ -92,7 +92,7 @@ if [[ $remote_main != "$GITHUB_SHA" ]]; then
   candidate_version=$(git show "${remote_main}:.version-bump.json" | python3 -c 'import json, sys; print(json.load(sys.stdin)["version"])')
   expected_next=$(next_patch)
   if [[ $commit == "$remote_main" && $parent == "$GITHUB_SHA" && -z ${extra:-} &&
-        "$subject" == "Подготовил выпуск v${candidate_version} [skip ci]" &&
+        "$subject" == "Подготовил выпуск v${candidate_version}" &&
         ( $candidate_version == "$current_version" || $candidate_version == "$expected_next" ) ]]; then
     publish_tag "$candidate_version" "$remote_main"
     exit 0
@@ -124,7 +124,8 @@ done
 
 release_ref=$GITHUB_SHA
 if ! git diff --cached --quiet; then
-  git commit -m "Подготовил выпуск v${version} [skip ci]"
+  # Без [skip ci]: иначе GitHub пропустит и публикацию релиза по зеркальному тегу.
+  git commit -m "Подготовил выпуск v${version}"
   release_ref=$(git rev-parse HEAD)
   git push origin "${release_ref}:refs/heads/main"
 fi
