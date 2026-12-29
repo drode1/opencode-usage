@@ -3,205 +3,203 @@ name: GitHub CI and Release
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
+  schedule:
+    # Mirrored version commits can contain [skip ci] or lack a workflow.
+    - cron: '17 3 * * *'
   workflow_dispatch:
     inputs:
-      bump:
-        description: "SemVer increment"
-        required: true
-        type: choice
-        options: [patch, minor, major]
-      expected_base:
-        description: "Current version on main, for example 1.0.3"
-        required: true
-        type: string
-      reason:
-        description: "Reason for the SemVer increment"
-        required: true
+      tag:
+        description: 'Existing vX.Y.Z tag (leave empty to check the current revision)'
+        required: false
         type: string
 
 permissions:
   contents: read
 
-defaults:
-  run:
-    shell: bash
-
-concurrency:
-  group: github-release-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
-  check:
-    if: github.server_url == 'https://github.com' && github.repository == 'drode1/opencode-usage'
+  select:
+    if: github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
-    container:
-      image: rust:1.100.1-bookworm@sha256:06c6f058ead65e977c85a8efe6896e543d0785db44c185831733b58ec74084cd
-    env:
-      RUSTUP_TOOLCHAIN: "1.100.1"
-      RUSTUP_AUTO_INSTALL: "0"
-    steps:
-      - run: |
-          set -euo pipefail
-          rustup toolchain list | grep -F "$RUSTUP_TOOLCHAIN"
-          rustup target add --toolchain "$RUSTUP_TOOLCHAIN" wasm32-unknown-unknown
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26
-          cache: npm
-      - name: Install and check
-        run: |
-          set -euo pipefail
-          npm ci
-          rm -rf -- dist
-          npm run check
-          git diff --check
-
-  prepare:
-    if: github.server_url == 'https://github.com' && github.repository == 'drode1/opencode-usage' && github.event_name == 'workflow_dispatch'
-    needs: check
-    runs-on: ubuntu-latest
-    container:
-      image: rust:1.100.1-bookworm@sha256:06c6f058ead65e977c85a8efe6896e543d0785db44c185831733b58ec74084cd
-    env:
-      RUSTUP_TOOLCHAIN: "1.100.1"
-      RUSTUP_AUTO_INSTALL: "0"
     outputs:
-      version: ${{ steps.prepare.outputs.version }}
-      tag: ${{ steps.prepare.outputs.tag }}
-      tree: ${{ steps.prepare.outputs.tree }}
-      reason: ${{ steps.prepare.outputs.reason }}
+      tag: ${{ steps.pick.outputs.tag }}
+      skip: ${{ steps.pick.outputs.skip }}
     steps:
-      - run: rustup target add --toolchain "$RUSTUP_TOOLCHAIN" wasm32-unknown-unknown
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=""
+          case "$GITHUB_EVENT_NAME" in
+            push) if [[ "$GITHUB_REF_TYPE" == tag ]]; then tag=$GITHUB_REF_NAME; fi ;;
+            workflow_dispatch) tag=$INPUT_TAG ;;
+            schedule)
+              tag=$(gh api "repos/$GITHUB_REPOSITORY/tags?per_page=100" --paginate --jq '.[].name' |
+                awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/' | sort -V | tail -n 1)
+              if [[ -z "$tag" ]] || gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+                echo "skip=true" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi ;;
+          esac
+          if [[ -n "$tag" && ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Expected a vX.Y.Z tag" >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  check:
+    needs: select
+    if: needs.select.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TAG: ${{ needs.select.outputs.tag }}
+    outputs:
+      revision: ${{ steps.revision.outputs.sha }}
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          ref: ${{ env.TAG && format('refs/tags/{0}', env.TAG) || github.sha }}
           persist-credentials: false
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - id: revision
+        run: |
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          if [ -n "$TAG" ]; then
+            test "v$(node -p 'require("./package.json").version')" = "$TAG"
+          fi
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
-          cache: npm
-      - id: prepare
-        name: Bump, check and pack artifacts
-        env:
-          BUMP: ${{ inputs.bump }}
-          EXPECTED_BASE: ${{ inputs.expected_base }}
-          RELEASE_REASON: ${{ inputs.reason }}
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: github.event.repository.name == 'opencode-fleet'
+        with:
+          bun-version: '1.4.5'
+      - name: Install shfmt for Guards
+        if: github.event.repository.name == 'opencode-guards'
+        run: sudo apt-get update && sudo apt-get install -y shfmt
+      - name: Get tests for source-free release tags
+        if: env.TAG != '' && (github.event.repository.name == 'opencode-claude-code' || github.event.repository.name == 'opencode-guards' || github.event.repository.name == 'opencode-hindsight')
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: .release-tests
+          persist-credentials: false
+          sparse-checkout: |
+            /test/
+            /guards.test.mjs
+          sparse-checkout-cone-mode: false
+      - name: Install locked dependencies and check the selected revision
+        shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          current=$(node -p 'require("./package.json").version')
-          test "$current" = "$EXPECTED_BASE"
-          # shellcheck disable=SC2016
-          case "$BUMP" in
-            patch) next=$(node -e 'const [a,b,c]=process.argv[1].split(".").map(Number); console.log(`${a}.${b}.${c+1}`)' "$current") ;;
-            minor) next=$(node -e 'const [a,b]=process.argv[1].split(".").map(Number); console.log(`${a}.${b+1}.0`)' "$current") ;;
-            major) next=$(node -e 'const [a]=process.argv[1].split(".").map(Number); console.log(`${a+1}.0.0`)' "$current") ;;
-            *) exit 2 ;;
+          if [[ -f rust-toolchain.toml ]]; then
+            rustup target add wasm32-unknown-unknown
+            if [[ -f Cargo.lock ]]; then cargo fetch --locked; fi
+          fi
+          if [[ -f package-lock.json ]]; then npm ci; fi
+          case "$GITHUB_REPOSITORY" in
+            */opencode-claude-code)
+              if [[ -n "$TAG" ]]; then
+                test -s dist/index.js
+                cp -R dist .release-tests/dist
+                cp package.json .release-tests/
+                node --test .release-tests/test/*.test.ts
+              else
+                npm test
+              fi ;;
+            */opencode-hindsight)
+              node --check index.js
+              node --check hindsight-bank.mjs
+              node --check hindsight-token.mjs
+              if [[ ! -f test/hindsight.test.mjs ]]; then
+                mkdir -p test
+                cp .release-tests/test/hindsight.test.mjs test/
+                env -i PATH="$PATH" node --test test/hindsight.test.mjs
+                rm test/hindsight.test.mjs
+              else
+                env -i PATH="$PATH" node --test test/*.test.mjs
+              fi ;;
+            */opencode-guards)
+              if [[ -f guards.test.mjs ]]; then
+                npm run check
+              else
+                cp .release-tests/guards.test.mjs .
+                node --check index.js
+                node --check file-guards.mjs
+                node --test guards.test.mjs
+                rm guards.test.mjs
+              fi ;;
+            */opencode-fleet)
+              sudo mkdir -p /private/tmp/opencode
+              sudo chown "$(id -u)" /private/tmp/opencode
+              bun run test ;;
+            *) npm run check ;;
           esac
-          # A newline would inject extra step outputs.
-          test -n "$RELEASE_REASON"
-          [[ "$RELEASE_REASON" != *$'\n'* && "$RELEASE_REASON" != *$'\r'* ]]
-          .deploy/bump-version.sh "$next"
-          rm -rf -- dist packages
-          npm ci
-          npm run check
-          mkdir -p packages
-          npm pack --ignore-scripts --pack-destination packages
-          chmod 755 dist/usage.wasm
-          cp dist/usage.wasm packages/usage.wasm
-          python3 - "$next" <<'PY'
-          import hashlib, json, pathlib, sys, zipfile
-          version=sys.argv[1]; out=pathlib.Path("packages"); root=pathlib.Path("plugins")
-          with zipfile.ZipFile(out/f"usage-insights-opencode-plugin-v{version}.zip", "w") as z:
-              for path in sorted((root/"usage-insights").rglob("*")):
-                  if path.is_file():
-                      info=zipfile.ZipInfo(path.relative_to(root).as_posix(), (1980,1,1,0,0,0))
-                      info.external_attr=0o100644 << 16
-                      z.writestr(info, path.read_bytes(), zipfile.ZIP_DEFLATED)
-          files={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(out.iterdir())}
-          (out/"manifest.json").write_text(json.dumps(files, sort_keys=True)+"\n")
-          PY
-          git add package.json package-lock.json .version-bump.json plugins/usage-insights/plugin.toml
-          git add -f dist/usage.wasm
-          { printf 'version=%s\n' "$next"; printf 'tag=v%s\n' "$next"; printf 'tree=%s\n' "$(git write-tree)"; printf 'reason=%s\n' "$RELEASE_REASON"; } >> "$GITHUB_OUTPUT"
+          git diff --check
+      - name: Pack checked files
+        if: env.TAG != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -d .release-tests ]]; then mv .release-tests "$RUNNER_TEMP/release-tests"; fi
+          node -e '
+            const fs = require("fs")
+            for (const file of require("./package.json").files || []) {
+              if (!/[*?]/.test(file) && !fs.existsSync(file)) throw Error("Missing: " + file)
+            }'
+          out="$RUNNER_TEMP/packages"
+          mkdir -p "$out"
+          npm pack --ignore-scripts --pack-destination "$out"
+          if [[ -f scripts/check-package.cjs ]]; then
+            tar -tzf "$out"/*.tgz > "$RUNNER_TEMP/contents"
+            for part in server gui-experimental; do
+              file=$(node -p "require('./package.json').exports['./$part']")
+              grep -Fx "package/${file#./}" "$RUNNER_TEMP/contents"
+            done
+          fi
+          for manifest in plugins/*/plugin.toml; do
+            [[ -f "$manifest" ]] || continue
+            name=$(basename "$(dirname "$manifest")")
+            (cd plugins && zip -qr "$out/${name}-opencode-plugin-${TAG}.zip" "$name")
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.TAG != ''
         with:
-          name: release-packages
-          path: packages/
+          name: packages
+          path: ${{ runner.temp }}/packages/
           if-no-files-found: error
           retention-days: 1
 
-  publish:
-    if: github.server_url == 'https://github.com' && github.repository == 'drode1/opencode-usage' && github.event_name == 'workflow_dispatch'
-    needs: prepare
+  release:
+    needs: [select, check]
+    if: needs.select.outputs.tag != '' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    environment:
-      name: github-release
     permissions:
       contents: write
     concurrency:
-      group: github-release-publish
+      group: release-${{ needs.select.outputs.tag }}
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          persist-credentials: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-packages
-          path: packages
-      - name: Recreate checked tree
+          name: packages
+          path: out
+      - name: Publish verified tag
         env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-          EXPECTED_TREE: ${{ needs.prepare.outputs.tree }}
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          python3 - <<'PY'
-          import hashlib, json, pathlib
-          out=pathlib.Path("packages")
-          for name, digest in json.loads((out/"manifest.json").read_text()).items():
-              if hashlib.sha256((out/name).read_bytes()).hexdigest() != digest:
-                  raise SystemExit(f"artifact digest mismatch: {name}")
-          PY
-          .deploy/bump-version.sh "$VERSION"
-          mkdir -p dist
-          mv packages/usage.wasm dist/usage.wasm
-          chmod 755 dist/usage.wasm
-          git add package.json package-lock.json .version-bump.json plugins/usage-insights/plugin.toml
-          git add -f dist/usage.wasm
-          test "$(git write-tree)" = "$EXPECTED_TREE"
-      - name: Commit, tag and publish
-        env:
-          TAG: ${{ needs.prepare.outputs.tag }}
-          REASON: ${{ needs.prepare.outputs.reason }}
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.select.outputs.tag }}
+          REVISION: ${{ needs.check.outputs.revision }}
+        shell: bash
         run: |
           set -euo pipefail
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
-          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
-          if grep -Fxq "$TAG" <<<"$releases"; then echo "Release $TAG already exists" >&2; exit 1; fi
-          # Exit code 2 means the tag is absent; any other result stops here.
-          status=0
-          git ls-remote --exit-code origin "refs/tags/$TAG" >/dev/null || status=$?
-          test "$status" = 2
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          commit=$(printf 'Release %s\n\n%s\n' "$TAG" "$REASON" | git commit-tree "$(git write-tree)" -p "$GITHUB_SHA")
-          git tag -a "$TAG" "$commit" -m "Release $TAG"
-          git push --atomic origin "$commit:refs/heads/main" "refs/tags/$TAG"
-          assets=(packages/*.tgz packages/*.zip)
-          gh release create "$TAG" --verify-tag --title "$TAG" --notes "$REASON" --draft
-          gh release upload "$TAG" "${assets[@]}"
-          gh release download "$TAG" --dir downloaded
-          test "$(find downloaded -type f | wc -l)" -eq "${#assets[@]}"
-          for file in "${assets[@]}"; do cmp -- "$file" "downloaded/${file##*/}"; done
-          gh release edit "$TAG" --draft=false
+          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$REVISION"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release already exists: $TAG"
+          else
+            gh release create "$TAG" out/* --title "$TAG" --generate-notes --verify-tag
+          fi

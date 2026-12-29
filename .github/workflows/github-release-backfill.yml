@@ -2,8 +2,7 @@ name: Backfill GitHub Releases
 
 # One-time, idempotent backfill of GitHub release entries only. It never creates assets.
 on:
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: write

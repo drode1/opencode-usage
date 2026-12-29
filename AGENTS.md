@@ -24,5 +24,5 @@ npm run check
 
 Rust собирается закреплённым toolchain из `rust-toolchain.toml` с целью `wasm32-unknown-unknown`; `scripts/build-opencode-wasm.sh` не должен искать Docker или другой запасной toolchain.
 
-GitHub — первичный репозиторий: релизы публикуются на GitHub, а Forgejo получает git через read-only mirror. Обработка релизов в Forgejo ожидает отдельного решения оператора; не заявляйте и не добавляйте активного Forgejo-side publisher. Файл `.forgejo/workflows/ci.yml` выполняет только проверки и не меняет версии, не создаёт теги и не публикует релизы. GitHub release automation запускается вручную и требует SemVer-повышение, ожидаемую базовую версию и обоснование.
+Основной репозиторий — Forgejo `e.remezov/opencode-usage`. Job `release` в `.forgejo/workflows/ci.yml` на push в `main` поднимает patch-версию, ставит тег и создаёт релиз. Для MINOR и MAJOR заранее задайте версию через `npm run version:bump -- X.Y.Z`. Коммит без выпуска помечайте `[skip ci]`. GitHub `drode1/opencode-usage` — зеркало: релиз там публикует `github-release.yml` по тегу. Напрямую в GitHub не отправляйте.
 - Сборка называется `bundle`. Не добавляй в `package.json` скрипты `build`, `prepare`, `prepack`, `install`, `preinstall`, `postinstall`: при установке из Git npm тогда запускает вложенный `npm install`, а OpenCode его не выполняет и не загружает плагин.

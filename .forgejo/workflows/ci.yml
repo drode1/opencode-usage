@@ -57,3 +57,60 @@ jobs:
           npm pack --dry-run --ignore-scripts
       - name: Check diff
         run: git diff --check
+
+  release:
+    name: Release
+    needs: validate
+    if: >-
+      github.server_url != 'https://github.com' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      !contains(github.event.head_commit.message, '[skip ci]')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    container:
+      image: rust:1.100.1-bookworm@sha256:06c6f058ead65e977c85a8efe6896e543d0785db44c185831733b58ec74084cd
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.1"
+      RUSTUP_AUTO_INSTALL: "0"
+    steps:
+      - name: Add WASM target
+        run: |
+          set -euo pipefail
+          rustup toolchain list | cut -d ' ' -f1 | grep -Fx "$RUSTUP_TOOLCHAIN-$(uname -m)-unknown-linux-gnu"
+          test "$(rustc --version | cut -d ' ' -f2)" = "$RUSTUP_TOOLCHAIN"
+          rustup target add --toolchain "$RUSTUP_TOOLCHAIN" wasm32-unknown-unknown
+      - name: Install verified Node.js before checkout
+        run: |
+          set -euo pipefail
+          version=26.15.1
+          case "$(uname -m)" in
+            x86_64) arch=x64; sha=382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae ;;
+            aarch64) arch=arm64; sha=47740c479c839dec174bfffccda8207540211c4d33031759fa168472f2fa6420 ;;
+            *) exit 1 ;;
+          esac
+          archive=$(mktemp)
+          trap 'rm -f -- "$archive"' EXIT
+          curl -fsS --retry 2 "https://nodejs.org/dist/v$version/node-v$version-linux-$arch.tar.xz" -o "$archive"
+          printf '%s  %s\n' "$sha" "$archive" | sha256sum --check
+          tar -xJf "$archive" -C /usr/local --strip-components=1 --no-same-owner
+          test "$(node --version)" = "v$version"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+      - name: Install locked dependencies
+        run: |
+          set -euo pipefail
+          channel=$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
+          test "$channel" = "$RUSTUP_TOOLCHAIN"
+          npm ci
+      - name: Bump, tag, and publish release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: bash .deploy/ci-bump-and-tag.sh
