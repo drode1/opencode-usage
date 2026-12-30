@@ -1,15 +1,18 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { runInNewContext } from "node:vm";
 import { expect, it } from "vitest";
 import type { HistoryInput } from "../src/usage-history-rpc.js";
+import { loadGui, plain } from "./gui-module.js";
+
+/** The view functions of the panel, drawn with `ui` and untranslated texts. */
+function views(ui: object) {
+	const module = loadGui("view", { "@opencode/ui": ui });
+	const localized = module.localizedViews as (tr: typeof plain) => object;
+	return { ...module, ...localized(plain) } as unknown;
+}
 
 function activity() {
-	const module = { exports: {} };
-	runInNewContext(readFileSync("plugins/usage-insights/activity.js", "utf8"), {
-		module,
-	});
-	return module.exports as {
+	return loadGui("activity") as {
 		activityRanges: (
 			today: number,
 			offsetAt: (ms: number) => number,
@@ -49,16 +52,10 @@ it("переносит содержимое карточек и показыва
 		}),
 		hex: (color: string) => color,
 	};
-	const module = { exports: {} };
-	runInNewContext(readFileSync("plugins/usage-insights/view.js", "utf8"), {
-		module,
-		require: (id: string) => (id === "./activity" ? activity() : ui),
-	});
-	const { usageCard, quotaBar, usageRow, cardRows } = module.exports as {
+	const { usageCard, quotaBar, usageRow, cardRows } = views(ui) as {
 		usageCard: (
 			title: string,
 			icon: string,
-			badge: null,
 			bars: Node[],
 			rows: Node[],
 		) => Node;
@@ -69,7 +66,7 @@ it("переносит содержимое карточек и показыва
 	const title = "Anthropic · very-long-account-name@example.com";
 	const bar = quotaBar("Monthly limit", 100, "Dec 23, 2026 14:00");
 	const row = usageRow("Last 30 days", "$371.6802 · 102M tokens");
-	const card = usageCard(title, "icon", null, [bar], [row]);
+	const card = usageCard(title, "icon", [bar], [row]);
 	const heading = card.children[0].children[1];
 	expect(heading.text).toBe(title);
 	for (const text of [heading, ...bar.children[0].children, ...row.children])
@@ -119,7 +116,6 @@ it("сохраняет местный день при смене смещени�
 });
 
 it("рисует отдельные подписи месяцев, точные подсказки и исходную палитру", () => {
-	const module = { exports: {} };
 	const boxes: { label?: string; help?: string; fill?: string }[] = [];
 	const labels: string[] = [];
 	const ui = {
@@ -133,11 +129,7 @@ it("рисует отдельные подписи месяцев, точные 
 		row() {},
 		hex: (color: string) => color,
 	};
-	runInNewContext(readFileSync("plugins/usage-insights/view.js", "utf8"), {
-		module,
-		require: (id: string) => (id === "./activity" ? activity() : ui),
-	});
-	const { calendarView } = module.exports as {
+	const { calendarView } = views(ui) as {
 		calendarView: (
 			today: number,
 			rows: { date: string; steps: number }[],
@@ -350,7 +342,8 @@ it("зарегистрированная панель читает истори�
 				};
 			},
 			EncodeUri: encodeURIComponent,
-			Resource(path: string, _rev: number, _items: boolean, options: object) {
+			OnEvent: () => ({ Connect() {} }),
+			Resource(path: string, _rev: number, options: object) {
 				const url = new URL(path, "https://fixture.invalid");
 				expect(url.pathname).not.toMatch(/^\/api\/(session|model)/);
 				if (url.pathname === "/api/provider")
@@ -452,19 +445,12 @@ it("зарегистрированная панель читает истори�
 			render = panel.render;
 		},
 	};
-	function load(id: string): unknown {
-		if (id === "@opencode/plugin")
-			return { defineWindow: (fn: (ctx: object) => void) => fn(ctx) };
-		if (id === "@opencode/ui") return ui;
-		const module = { exports: {} };
-		runInNewContext(readFileSync(`plugins/usage-insights/${id}.js`, "utf8"), {
-			module,
-			require: load,
-			Intl: undefined,
-		});
-		return module.exports;
-	}
-	load("init");
+	loadGui("init", {
+		"@opencode/plugin": {
+			defineWindow: (fn: (ctx: object) => void) => fn(ctx),
+		},
+		"@opencode/ui": ui,
+	});
 	const view = {
 		Handler: (fn: unknown) => fn,
 		Memo: (_k: string, _v: unknown, fn: () => unknown) => fn(),
@@ -640,12 +626,7 @@ it("рисует квоту полосой с процентом и меткой
 		},
 		hex: (color: string) => color,
 	};
-	const module = { exports: {} };
-	runInNewContext(readFileSync("plugins/usage-insights/view.js", "utf8"), {
-		module,
-		require: () => ui,
-	});
-	const { quotaBar, loadingBar } = module.exports as {
+	const { quotaBar, loadingBar } = views(ui) as {
 		quotaBar: (label: string, percent: number, reset: string) => unknown;
 		loadingBar: (label: string) => unknown;
 	};
@@ -666,12 +647,7 @@ it("выбирает для сброса ближайшую дату, а без 
 		box: () => null,
 		hex: (c: string) => c,
 	};
-	const module = { exports: {} };
-	runInNewContext(readFileSync("plugins/usage-insights/view.js", "utf8"), {
-		module,
-		require: () => ui,
-	});
-	const { nearestCredit, firstResetExpiry } = module.exports as {
+	const { nearestCredit, firstResetExpiry } = views(ui) as {
 		nearestCredit: (
 			entries: { id?: string; expiresAt: number }[],
 			now: number,
@@ -1185,7 +1161,8 @@ function createOpenCodeProviders(options: {
 				return { ok: true, json: { output: options.quotas } };
 			},
 			EncodeUri: (value: string) => encodeURIComponent(value),
-			Resource(path: string, _rev: number, _eager: boolean, scope: unknown) {
+			OnEvent: () => ({ Connect() {} }),
+			Resource(path: string, _rev: number, scope: unknown) {
 				const state = options.resources?.();
 				if (state) return { status: state };
 				const url = new URL(path, "https://fixture.invalid");
@@ -1315,15 +1292,15 @@ function createOpenCodeProviders(options: {
 		AddDialog() {},
 		AddCommand() {},
 	};
-	function load(id: string): unknown {
-		if (id === "@opencode/plugin")
-			return { defineWindow: (fn: (context: unknown) => void) => fn(ctx) };
-		if (id === "@opencode/ui") return ui;
-		const module = { exports: {} as Record<string, unknown> };
-		runInNewContext(readFileSync(`plugins/usage-insights/${id}.js`, "utf8"), {
-			module,
-			require: load,
-			Intl: undefined,
+	loadGui(
+		"init",
+		{
+			"@opencode/plugin": {
+				defineWindow: (fn: (context: unknown) => void) => fn(ctx),
+			},
+			"@opencode/ui": ui,
+		},
+		{
 			setTimeout: (fn: () => void, ms: number) => {
 				const id = nextTimer++;
 				pendingTimers.set(id, { fn, ms });
@@ -1343,10 +1320,8 @@ function createOpenCodeProviders(options: {
 				const index = list.lastIndexOf(item.fn);
 				if (index >= 0) list.splice(index, 1);
 			},
-		});
-		return module.exports;
-	}
-	load("init");
+		},
+	);
 	const view = {
 		Handler: (fn: unknown) => fn,
 		Memo: (_key: string, _value: unknown, fn: () => unknown) => fn(),

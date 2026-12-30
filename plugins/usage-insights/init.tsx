@@ -1,20 +1,137 @@
-const plugin = require("@opencode/plugin");
-const ui = require("@opencode/ui");
-const { localizedViews } = require("./view");
+import plugin from "@opencode/plugin";
+import ui from "@opencode/ui";
+import { activityRanges, calendar, localDay } from "./activity";
+import type {
+	Account,
+	AccountRow,
+	DaySteps,
+	HistoryCursor,
+	Integration,
+	Limits,
+	ModelPrice,
+	Provider,
+	QuotaRow,
+	ResetCredits,
+	SessionRow,
+	Stats,
+	StatsModel,
+	Tokens,
+	Tr,
+} from "./types";
+import {
+	cardRows,
+	compactTokens,
+	firstResetExpiry,
+	loadingBar,
+	localizedViews,
+	money,
+	nearestCredit,
+	providerIcon,
+	sparkline,
+	usageCard,
+	usageRow,
+} from "./view";
 
-const tabs = ["Providers", "Sessions", "Activity"];
+type Child = UiNode | null | undefined | false;
+type Tab = "Providers" | "Sessions" | "Activity";
+type Period = "today" | "7d" | "30d" | "month";
+
+const tabs: { name: Tab; icon: string }[] = [
+	{ name: "Providers", icon: "tab-providers" },
+	{ name: "Sessions", icon: "tab-sessions" },
+	{ name: "Activity", icon: "tab-activity" },
+];
+const periods: { value: Period; label: string }[] = [
+	{ value: "today", label: "Today" },
+	{ value: "7d", label: "Last 7 days" },
+	{ value: "30d", label: "Last 30 days" },
+	{ value: "month", label: "This month" },
+];
 // Grok Bot reports no tokens or cost, so its usage cards count replies instead.
 const GROK = "grok-bot";
-const { calendar, localDay, activityRanges } = require("./activity");
 
 // One scan per window. OpenCode returns both text and json even for an async
 // request, so only this compact RPC may supply history to the window.
 const SESSION_PAGE = 50;
 const PARTIAL = "Partial usage. Some history is unavailable.";
 const UNAVAILABLE = "History unavailable. Check the server plugin.";
+const LOADING = "Loading session usage…";
 
-async function loadHistory(server, scope, input, entry, active, redraw) {
-	let cursor;
+type HistoryRow = SessionRow | AccountRow;
+
+interface HistoryInput {
+	sessionID: string;
+	from: number;
+	to: number;
+	days?: number[];
+	sessionRows?: number;
+}
+
+/** One scan of the history: project sessions, or accounts per day when `input.days` is set. */
+interface Scan {
+	key: string;
+	pending: boolean;
+	totals: Map<string, HistoryRow>;
+	scope: ServerRequestOptions;
+	input: HistoryInput;
+	rows: HistoryRow[];
+	offset: number;
+	status: string;
+	partial: boolean;
+	generation: number;
+	now: () => number;
+	at?: number;
+	complete?: boolean;
+	settled?: boolean;
+	stale?: boolean;
+	outdated?: boolean;
+	legacy?: boolean;
+	retryAt?: number;
+}
+
+/** A finished scan, kept for the next time its period is chosen. */
+type Finished = Pick<Scan, "rows" | "status" | "at" | "generation">;
+
+const isSession = (row: HistoryRow): row is SessionRow => "id" in row;
+
+const sum = (a: number | undefined, b: number | undefined) =>
+	b === undefined ? a : (a ?? 0) + b;
+
+/** Adds a later page's row to the same session or the same account, model and day. */
+function addRow(total: HistoryRow, row: HistoryRow) {
+	total.cost = sum(total.cost, row.cost);
+	if (isSession(total) && isSession(row)) {
+		total.tokens = sum(total.tokens, row.tokens);
+		total.cached = sum(total.cached, row.cached);
+		total.updated = Math.max(row.updated, total.updated);
+	} else if (!isSession(total) && !isSession(row)) {
+		total.input = sum(total.input, row.input);
+		total.output = sum(total.output, row.output);
+		total.read = sum(total.read, row.read);
+		total.write = sum(total.write, row.write);
+	}
+}
+
+const rowKey = (row: HistoryRow) =>
+	isSession(row)
+		? row.id
+		: JSON.stringify([
+				row.providerID,
+				row.credentialID,
+				row.estimate,
+				row.model,
+				row.day,
+				row.cost === undefined ? null : row.cost > 0,
+			]);
+
+async function loadHistory(
+	server: ServerService,
+	entry: Scan,
+	active: () => boolean,
+	redraw: () => void,
+) {
+	const { scope, input } = entry;
+	let cursor: HistoryCursor | undefined;
 	let received = false;
 	let finished = false;
 	// Rows of the previous scan stay on screen until this one ends.
@@ -40,7 +157,9 @@ async function loadHistory(server, scope, input, entry, active, redraw) {
 				[400, 404].includes(response.status) &&
 				response.json?.type === "rpc.unavailable";
 			const data = response.json?.output ?? response.json;
-			const rows = input.days ? data?.accounts : data?.sessions;
+			const rows: HistoryRow[] | undefined = input.days
+				? data?.accounts
+				: data?.sessions;
 			if (
 				!response.ok ||
 				!["ok", "partial"].includes(data?.status) ||
@@ -50,35 +169,16 @@ async function loadHistory(server, scope, input, entry, active, redraw) {
 				throw Error();
 			entry.partial ||= data.status === "partial";
 			for (const row of rows) {
-				const key = input.days
-					? JSON.stringify([
-							row.providerID,
-							row.credentialID,
-							row.estimate,
-							row.model,
-							row.day,
-							row.cost === undefined ? null : row.cost > 0,
-						])
-					: row.id;
-				const prev = totals.get(key);
-				if (!prev) {
-					if (totals.size >= limit) {
-						entry.status = PARTIAL;
-						return;
-					}
-					totals.set(key, { ...row });
-				} else {
-					for (const name of input.days
-						? ["cost", "input", "output", "read", "write"]
-						: ["cost", "tokens", "cached"]) {
-						if (row[name] !== undefined)
-							prev[name] = (prev[name] ?? 0) + row[name];
-					}
-					if (!input.days) prev.updated = Math.max(row.updated, prev.updated);
-				}
+				const key = rowKey(row);
+				const total = totals.get(key);
+				if (total) addRow(total, row);
+				else if (totals.size >= limit) {
+					entry.status = PARTIAL;
+					return;
+				} else totals.set(key, { ...row });
 			}
 			received = true;
-			const next = data.cursor;
+			const next: HistoryCursor | undefined = data.cursor;
 			if (!next) {
 				finished = true;
 				entry.complete = true;
@@ -117,7 +217,10 @@ async function loadHistory(server, scope, input, entry, active, redraw) {
 				entry.complete = finished;
 				entry.at = input.to;
 				entry.rows = [...totals.values()];
-				if (!input.days) entry.rows.sort((a, b) => b.updated - a.updated);
+				if (!input.days)
+					entry.rows = entry.rows
+						.filter(isSession)
+						.sort((a, b) => b.updated - a.updated);
 			}
 			entry.stale = false;
 			totals.clear();
@@ -126,23 +229,27 @@ async function loadHistory(server, scope, input, entry, active, redraw) {
 	}
 }
 
-const EMPTY_TOKENS = {
+const EMPTY_TOKENS: Tokens = {
 	input: 0,
 	output: 0,
 	reasoning: 0,
 	cache: { read: 0, write: 0 },
 };
 
-function tokenCount(t) {
+function tokenCount(t: Tokens) {
 	return t.input + t.output + t.reasoning + t.cache.read + t.cache.write;
 }
 
 // The Cursor provider pauses before it tries an overloaded Cursor again; without
 // this the chat only looks stuck. Every location sends the event, so show it once.
-function watchCursorRetries(ctx, server, tr) {
-	const shown = new Map();
+export function watchCursorRetries(
+	ctx: WindowContext,
+	server: ServerService,
+	tr: Tr,
+) {
+	const shown = new Map<string, number>();
 	server
-		.OnEvent?.("rpc.cursor.usage.retry", { server: "local" })
+		.OnEvent("rpc.cursor.usage.retry", { server: "local" })
 		.Connect((event) => {
 			const seconds = event?.data?.seconds;
 			if (!(seconds > 0)) return;
@@ -157,31 +264,49 @@ function watchCursorRetries(ctx, server, tr) {
 		});
 }
 
-module.exports = plugin.defineWindow((ctx) => {
+/** Tokens and cost of one provider or connection. Unpriced models keep their tokens apart. */
+interface Usage {
+	tokens: number;
+	cost: number;
+	priced: boolean;
+	steps: number;
+	unpriced: Map<
+		string,
+		{ input: number; output: number; read: number; write: number }
+	>;
+}
+type UsageMap = Map<string, Usage>;
+
+interface Subscriptions {
+	key: string;
+	owner: string;
+	directory: string;
+	at: number;
+	rows?: Account[];
+	stale: boolean;
+	error: string;
+	permissionDenied?: boolean;
+	revision: number;
+}
+
+/** A server read, or its last answer while the next one loads. */
+interface Read<T> {
+	status: ResourceStatus;
+	json?: T;
+	stale?: boolean;
+}
+
+export default plugin.defineWindow((ctx) => {
 	const server = ctx.GetService("Server");
 	const servers = ctx.GetService("Servers");
 	const sessions = ctx.GetService("Sessions");
 	const composer = ctx.GetService("Composer");
 	const system = ctx.GetService("System");
 	const i18n = ctx.GetService("I18n");
-	const tr = (key, args) => i18n.T(key, args);
+	const tr: Tr = (key, args) => i18n.T(key, args);
 	watchCursorRetries(ctx, server, tr);
-	const {
-		calendarView,
-		cardRows,
-		compactTokens,
-		loadingBar,
-		money,
-		providerIcon,
-		quotaBar,
-		sparkline,
-		usageCard,
-		usageRow,
-		nearestCredit,
-		firstResetExpiry,
-		duration,
-	} = localizedViews(tr);
-	function localTimestamp(at) {
+	const { calendarView, duration, quotaBar } = localizedViews(tr);
+	function localTimestamp(at: number) {
 		const minutes = Math.floor(at / 60000 + system.UtcOffset(at) / 60);
 		const dayMinute = ((minutes % 1440) + 1440) % 1440;
 		const hh = String(Math.floor(dayMinute / 60)).padStart(2, "0");
@@ -191,19 +316,17 @@ module.exports = plugin.defineWindow((ctx) => {
 	const sessionTabs = ctx.GetService("Tabs");
 	const layout = ctx.GetService("Layout");
 	const changed = ctx.CreateSignal();
-	let selected = {};
-	const selectedDays = {};
+	let selected: Record<string, Tab> = {};
+	const selectedDays: Record<string, string> = {};
 	let revision = 0;
 	// Bumped by Refresh: history scanned before it is reloaded even if recent.
 	let generation = 0;
-	const periods = ["today", "7d", "30d", "month"];
-	const labels = ["Today", "Last 7 days", "Last 30 days", "This month"];
-	let period = "7d";
-	let subscriptions;
+	let period: Period = "7d";
+	let subscriptions: Subscriptions | undefined;
 	let accountKey = "";
 	let resetPending = false;
-	let resetTimer;
-	function armResetCountdown(needed) {
+	let resetTimer: number | undefined;
+	function armResetCountdown(needed: boolean) {
 		if (resetTimer) {
 			clearTimeout(resetTimer);
 			resetTimer = undefined;
@@ -214,7 +337,7 @@ module.exports = plugin.defineWindow((ctx) => {
 			changed.Fire();
 		}, 30000);
 	}
-	function quotas(owner, directory, now) {
+	function quotas(owner: string, directory: string, now: number) {
 		const key = JSON.stringify([owner, directory, revision]);
 		if (
 			subscriptions?.key === key &&
@@ -225,7 +348,7 @@ module.exports = plugin.defineWindow((ctx) => {
 			subscriptions?.owner === owner && subscriptions.directory === directory
 				? subscriptions.rows
 				: undefined;
-		const entry = {
+		const entry: Subscriptions = {
 			key,
 			owner,
 			directory,
@@ -238,9 +361,9 @@ module.exports = plugin.defineWindow((ctx) => {
 		subscriptions = entry;
 		// A cold server answers rpc.unavailable until the location's plugins have started, up to about 12 s.
 		let coldRetries = 15;
-		function load(retry) {
+		function load(retry: boolean) {
 			if (subscriptions !== entry || revision !== entry.revision) return;
-			let request;
+			let request: Promise<ServerResponse>;
 			try {
 				request = retry
 					? server.RequestAsync(
@@ -265,9 +388,14 @@ module.exports = plugin.defineWindow((ctx) => {
 				(error) => finish(null, retry, error),
 			);
 		}
-		function finish(response, retry, error = undefined) {
+		function finish(
+			response: ServerResponse | null,
+			retry: boolean,
+			error?: unknown,
+		) {
 			if (subscriptions !== entry) return;
-			const rows = response?.json?.output ?? response?.json;
+			const rows: Account[] | undefined =
+				response?.json?.output ?? response?.json;
 			if (
 				String(error ?? response?.error).includes(
 					'required capability "server-write"',
@@ -295,7 +423,7 @@ module.exports = plugin.defineWindow((ctx) => {
 				coldRetries--;
 				setTimeout(() => load(retry), 1000);
 				return;
-			} else if (!retry && ![401, 403, 429].includes(response?.status)) {
+			} else if (!retry && ![401, 403, 429].includes(response?.status ?? 0)) {
 				setTimeout(() => load(true), 1000);
 				return;
 			} else {
@@ -317,12 +445,16 @@ module.exports = plugin.defineWindow((ctx) => {
 	}
 	// models.dev list prices for models whose provider reports no price.
 	// `null` marks a model the catalog does not know for this snapshot.
-	const listPrices = new Map();
+	const listPrices = new Map<string, ModelPrice | null>();
 	// Models already asked for in the current snapshot.
-	const askedPrices = new Set();
-	let listPriceRequest = null;
+	const askedPrices = new Set<string>();
+	let listPriceRequest: Promise<void> | null = null;
 	let priceFailed = false;
-	function requestListPrices(owner, directory, models) {
+	function requestListPrices(
+		owner: string | undefined,
+		directory: string,
+		models: string[],
+	) {
 		if (listPriceRequest || !owner || !models.length) return;
 		const request = Promise.resolve()
 			.then(() =>
@@ -334,13 +466,13 @@ module.exports = plugin.defineWindow((ctx) => {
 				),
 			)
 			.then((response) => {
-				const rows = response.json?.output ?? response.json;
+				const rows: ModelPrice[] = response.json?.output ?? response.json;
 				if (!response.ok || !Array.isArray(rows)) throw Error();
 				return rows;
 			})
 			.catch(() => {
 				if (listPriceRequest === request) priceFailed = true;
-				return [];
+				return [] as ModelPrice[];
 			})
 			.then((rows) => {
 				if (listPriceRequest !== request) return;
@@ -349,26 +481,23 @@ module.exports = plugin.defineWindow((ctx) => {
 					if (!listPrices.has(model) || !priceFailed)
 						listPrices.set(model, null);
 				}
-				for (const row of rows)
-					listPrices.set(row.model, {
-						input: row.input,
-						output: row.output,
-						cache: { read: row.cacheRead, write: row.cacheWrite },
-					});
+				for (const row of rows) listPrices.set(row.model, row);
 				listPriceRequest = null;
 				changed.Fire();
 			});
 		listPriceRequest = request;
 	}
-	const count = (n) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+	const periodOf = (value?: string) =>
+		periods.find((option) => option.value === value)?.value;
+	const count = (n: number) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 	let snapshotKey = "";
-	let scan;
+	let scan: Scan | undefined;
 	// One server/project/session. Retain only finished aggregates, never RPC
 	// pages or a failed continuation. An older snapshot is shown while it reloads.
-	const cached = new Map();
+	const cached = new Map<string, Finished>();
 	// Last answers of the server reads, shown while their next version loads.
-	const kept = new Map();
-	let largeSessions;
+	const kept = new Map<string, unknown>();
+	let largeSessions: (Finished & { key: string }) | undefined;
 	// RpcAsync cannot be interrupted. Drop retained rows immediately and keep
 	// only the latest selection while a previous request is settling.
 	let running = false;
@@ -386,9 +515,9 @@ module.exports = plugin.defineWindow((ctx) => {
 			cached.set(scan.key, value);
 			let size = 0;
 			for (const value of cached.values()) size += value.rows.length;
-			while (cached.size > 4 || size > 4096) {
-				const oldest = cached.keys().next().value;
-				size -= cached.get(oldest).rows.length;
+			for (const [oldest, { rows }] of cached) {
+				if (cached.size <= 4 && size <= 4096) break;
+				size -= rows.length;
 				cached.delete(oldest);
 			}
 		}
@@ -405,8 +534,6 @@ module.exports = plugin.defineWindow((ctx) => {
 				entry.pending = false;
 				await loadHistory(
 					server,
-					entry.scope,
-					entry.input,
 					entry,
 					() => scan === entry,
 					() => changed.Fire(),
@@ -416,7 +543,13 @@ module.exports = plugin.defineWindow((ctx) => {
 			running = false;
 		}
 	}
-	function history(owner, directory, session, from, days = undefined) {
+	function history(
+		owner: string,
+		directory: string,
+		session: Session,
+		from: number,
+		days?: number[],
+	) {
 		const key = JSON.stringify([
 			owner,
 			directory,
@@ -432,7 +565,7 @@ module.exports = plugin.defineWindow((ctx) => {
 		)
 			return scan;
 		cancelHistory();
-		const entry = {
+		const entry: Scan = {
 			key,
 			pending: true,
 			totals: new Map(),
@@ -445,7 +578,7 @@ module.exports = plugin.defineWindow((ctx) => {
 			},
 			rows: [],
 			offset: 0,
-			status: "Loading session usage…",
+			status: LOADING,
 			partial: false,
 			generation,
 			now: () => system.Now(),
@@ -471,7 +604,7 @@ module.exports = plugin.defineWindow((ctx) => {
 		return entry;
 	}
 
-	function resetSnapshot(now) {
+	function resetSnapshot(now: number) {
 		cancelHistory();
 		cached.clear();
 		kept.clear();
@@ -484,7 +617,7 @@ module.exports = plugin.defineWindow((ctx) => {
 	}
 	let snapshot = 0;
 	let rangeKey = "";
-	let ranges = [];
+	let ranges: ReturnType<typeof activityRanges> = [];
 	ctx.BindHotState(
 		() => selected,
 		(state) => {
@@ -492,11 +625,15 @@ module.exports = plugin.defineWindow((ctx) => {
 		},
 	);
 
-	/** @param {View} view @param {string} directory @param {Session | null} session */
-	function render(view, directory, session, width = 0) {
-		const owner = session?.serverId ?? servers.Current();
+	function render(
+		view: View,
+		directory: string,
+		session: Session | null,
+		width = 0,
+	) {
+		const owner = session?.serverId ?? servers.Current() ?? undefined;
 		const key = JSON.stringify([owner, directory]);
-		const tab = selected[key] ?? tabs[0];
+		const tab = selected[key] ?? "Providers";
 		const now = system.Now();
 		let resetTick = false;
 		const today = localDay(now, system.UtcOffset(now));
@@ -520,8 +657,8 @@ module.exports = plugin.defineWindow((ctx) => {
 		}
 		let updating = false;
 		let outdated = false;
-		function read(path) {
-			const res = server.Resource(path, revision, false, { server: owner });
+		function read<T>(path: string): Read<T> {
+			const res = server.Resource<T>(path, revision, { server: owner });
 			const slot = path.replace(`to=${snapshot}&`, "to=now&");
 			if (res.status === "ready") {
 				kept.set(slot, res.json);
@@ -530,20 +667,20 @@ module.exports = plugin.defineWindow((ctx) => {
 			if (!kept.has(slot)) return res;
 			if (res.status === "error") outdated = true;
 			else updating = true;
-			return { status: "ready", json: kept.get(slot), stale: true };
+			return { status: "ready", json: kept.get(slot) as T, stale: true };
 		}
-		function resource(path) {
-			return owner && directory ? read(path) : null;
+		function resource<T>(path: string) {
+			return owner && directory ? read<T>(path) : null;
 		}
 		const jump =
 			period === "month"
-				? Number(calendar(today, [])[364].date.slice(-2)) - 1
+				? Number(calendar(today, []).at(-1)?.date.slice(-2)) - 1
 				: period === "30d"
 					? 29
 					: period === "7d"
 						? 6
 						: 0;
-		function midnightAt(delta) {
+		function midnightAt(delta: number) {
 			const midnight = (today - delta) * 86400000;
 			const guess = midnight - system.UtcOffset(midnight) * 1000;
 			return midnight - system.UtcOffset(guess) * 1000;
@@ -551,80 +688,69 @@ module.exports = plugin.defineWindow((ctx) => {
 		const from = midnightAt(jump);
 		const project = session?.projectId;
 		if (!owner || !directory || !session || tab === "Activity") cancelHistory();
-		const nodes = [];
-		const line = (text) => nodes.push(ui.text(text));
+		const nodes: Child[] = [];
+		const line = (text: string) => nodes.push(<text>{text}</text>);
 		let failed = false;
 		let pending = false;
-		const failure = (text) => {
+		const failure = (text: string) => {
 			failed = true;
 			line(tr(text));
 		};
-		const loading = (text) => {
+		const loading = (text: string) => {
 			pending = true;
 			nodes.push(loadingBar(text));
 		};
-		const button = (text, active, fn) =>
-			ui.button({
-				text,
-				variant: active ? "contrast" : "neutral",
-				onPress: view.Handler(fn),
-			});
+		const button = (text: string, fn: () => void) => (
+			<button text={text} variant="neutral" onPress={view.Handler(fn)} />
+		);
 		nodes.push(
-			ui.row(
-				{
-					gap: 2,
-					pad: 2,
-					fill: "surface-2",
-					radius: 8,
-					align: "center",
-				},
-				tabs.map((name) =>
-					ui.button({
-						text: tr(name),
-						icon:
-							name === "Providers"
-								? "tab-providers"
-								: name === "Sessions"
-									? "tab-sessions"
-									: "tab-activity",
-						size: "small",
-						variant: name === tab ? "contrast" : "ghost",
-						onPress: view.Handler(() => {
+			<row gap={2} pad={2} fill="surface-2" radius={8} align="center">
+				{tabs.map(({ name, icon }) => (
+					<button
+						text={tr(name)}
+						icon={icon}
+						size="small"
+						variant={name === tab ? "contrast" : "ghost"}
+						onPress={view.Handler(() => {
 							if (tab !== name) cancelHistory();
 							selected[key] = name;
 							changed.Fire();
-						}),
-					}),
-				),
-			),
+						})}
+					/>
+				))}
+			</row>,
 		);
 		if (tab !== "Providers" && tab !== "Activity")
 			nodes.push(
-				ui.select({
-					key: "period",
-					value: period,
-					options: periods.map((value, index) => ({
+				<select
+					key="period"
+					value={period}
+					options={periods.map(({ value, label }) => ({
 						value,
-						label: tr(labels[index]),
-					})),
-					onChange: view.Handler((event) => {
-						if (periods.includes(event.value)) {
-							if (period !== event.value) cancelHistory();
-							period = event.value;
+						label: tr(label),
+					}))}
+					onChange={view.Handler((event) => {
+						const next = periodOf(event.value);
+						if (next) {
+							if (period !== next) cancelHistory();
+							period = next;
 							changed.Fire();
 						}
-					}),
-				}),
+					})}
+				/>,
 			);
 		if (tab === "Providers") {
-			const providerCards = [];
+			const providerCards: UiNode[] = [];
 			const limitsPath = `/api/experimental/usage/limits?location%5Bdirectory%5D=${server.EncodeUri(directory)}`;
-			const limitsResource = resource(limitsPath);
-			const limits = limitsResource?.json?.data ?? limitsResource?.json;
+			const limitsResource = resource<{ data?: Limits | null } & Limits>(
+				limitsPath,
+			);
+			const limits: Limits | undefined =
+				limitsResource?.json?.data ?? limitsResource?.json;
 			const subs = owner && directory ? quotas(owner, directory, now) : null;
 			if (subs?.stale && subs.error) outdated = true;
 			else if (subs?.stale) updating = true;
-			function priceFor(model) {
+			function priceFor(model: string) {
 				if (
 					!askedPrices.has(model) &&
 					model.length <= 257 &&
@@ -634,7 +760,7 @@ module.exports = plugin.defineWindow((ctx) => {
 					missingPrices.add(model);
 				return listPrices.get(model);
 			}
-			const missingPrices = new Set();
+			const missingPrices = new Set<string>();
 			const offset = system.UtcOffset(snapshot);
 			const zoneMinutes = Math.abs(offset) / 60;
 			const zone =
@@ -644,26 +770,32 @@ module.exports = plugin.defineWindow((ctx) => {
 			const todayStart = midnightAt(0);
 			// Reported costs add up at once. Unreported ones keep tokens per model
 			// and are priced at render, so a price that loads later still applies.
-			function addStats(map, id, row) {
-				addUsage(
+			function addStats(map: UsageMap, id: string, row: StatsModel) {
+				const entry = addUsage(
 					map,
 					id,
 					row.tokens,
 					row.cost,
 					`${row.model.providerID}/${row.model.id}`,
 				);
-				const entry = map.get(id);
-				entry.steps = (entry.steps ?? 0) + (row.steps ?? 0);
+				entry.steps += row.steps ?? 0;
 			}
-			function addUsage(map, id, tokens = EMPTY_TOKENS, cost, model) {
-				const entry = map.get(id) ?? {
+			function addUsage(
+				map: UsageMap,
+				id: string,
+				tokens = EMPTY_TOKENS,
+				cost: number | undefined,
+				model: string,
+			) {
+				const entry: Usage = map.get(id) ?? {
 					tokens: 0,
 					cost: 0,
 					priced: false,
+					steps: 0,
 					unpriced: new Map(),
 				};
 				entry.tokens += tokenCount(tokens);
-				if (cost > 0) {
+				if (cost !== undefined && cost > 0) {
 					entry.cost += cost;
 					entry.priced = true;
 				} else if (cost === 0) {
@@ -680,8 +812,9 @@ module.exports = plugin.defineWindow((ctx) => {
 					entry.unpriced.set(model, sum);
 				}
 				map.set(id, entry);
+				return entry;
 			}
-			function entryCost(entry) {
+			function entryCost(entry: Usage) {
 				let cost = entry.cost;
 				let priced = entry.priced;
 				for (const [model, sum] of entry.unpriced) {
@@ -690,26 +823,23 @@ module.exports = plugin.defineWindow((ctx) => {
 					cost +=
 						(sum.input * price.input +
 							sum.output * price.output +
-							sum.read * (price.cache?.read ?? 0) +
-							sum.write * (price.cache?.write ?? 0)) /
+							sum.read * (price.cacheRead ?? 0) +
+							sum.write * (price.cacheWrite ?? 0)) /
 						1e6;
 					priced = true;
 				}
 				return { cost, priced };
 			}
-			function providerStats(from, to) {
+			function providerStats(from: number, to: number) {
 				if (!owner) return null;
 				const statsPath = `/api/experimental/session/stats?from=${from}&to=${to}&timezone=${server.EncodeUri(zone)}&tools=none`;
-				const resource = read(statsPath);
+				const resource = read<Stats>(statsPath);
 				if (resource.status === "error") failed = true;
 				if (resource.status === "loading") pending = true;
-				if (
-					resource.status !== "ready" ||
-					!Array.isArray(resource.json?.data?.models)
-				)
-					return null;
-				const map = new Map();
-				for (const row of resource.json.data.models) {
+				const models = resource.json?.data?.models;
+				if (resource.status !== "ready" || !Array.isArray(models)) return null;
+				const map: UsageMap = new Map();
+				for (const row of models) {
 					const id = row.model?.providerID;
 					if (!id) continue;
 					addStats(map, id, row);
@@ -723,13 +853,17 @@ module.exports = plugin.defineWindow((ctx) => {
 			);
 
 			const month = providerStats(midnightAt(29), snapshot);
-			function weakText(text) {
-				return ui.text(tr(text), { size: 12, color: "text-weak" });
+			function weakText(text: string) {
+				return (
+					<text size={12} color="text-weak">
+						{tr(text)}
+					</text>
+				);
 			}
 			// Replies are model steps in OpenCode chats, for all accounts together.
 			function replyRows() {
-				const steps = (map) => map.get(GROK)?.steps ?? 0;
-				const replies = (map) =>
+				const steps = (map: UsageMap | null) => map?.get(GROK)?.steps ?? 0;
+				const replies = (map?: UsageMap | null) =>
 					map ? tr("Replies: {{n}}", { n: count(steps(map)) }) : "—";
 				return [
 					usageRow(tr("Today"), replies(trend[13])),
@@ -742,15 +876,20 @@ module.exports = plugin.defineWindow((ctx) => {
 					weakText("Grok Bot reports no tokens or cost."),
 				];
 			}
-			function credentialStats() {
+			function credentialStats(
+				owner: string,
+				session: Session,
+				accounts: Account[],
+			) {
 				const days = Array.from({ length: 14 }, (_, i) => midnightAt(13 - i));
 				const entry = history(owner, directory, session, midnightAt(29), days);
 				if (entry.retryAt && !entry.legacy) failed = true;
 				if (entry.stale) updating = true;
 				if (entry.outdated) outdated = true;
-				const month = new Map();
-				const daily = days.map(() => new Map());
+				const month: UsageMap = new Map();
+				const daily = days.map((): UsageMap => new Map());
 				for (const row of entry.rows) {
+					if (isSession(row)) continue;
 					const model = `${row.providerID}/${row.model}`;
 					const split = row.estimate;
 					const matched =
@@ -762,7 +901,7 @@ module.exports = plugin.defineWindow((ctx) => {
 							),
 						);
 					// Only legacy servers send a single unallocated row with a rule.
-					const allocations =
+					const allocations: [string, number][] =
 						matched && !row.credentialID
 							? [
 									[split.first, split.percent],
@@ -771,7 +910,7 @@ module.exports = plugin.defineWindow((ctx) => {
 							: [[split && !matched ? "" : row.credentialID, 100]];
 					for (const [connection, percent] of allocations) {
 						const id = JSON.stringify([row.providerID, connection]);
-						const scale = (v) =>
+						const scale = (v?: number) =>
 							percent === 100 ? (v ?? 0) : ((v ?? 0) * percent) / 100;
 						const t = {
 							input: scale(row.input),
@@ -781,7 +920,8 @@ module.exports = plugin.defineWindow((ctx) => {
 						};
 						const cost = row.cost === undefined ? undefined : scale(row.cost);
 						addUsage(month, id, t, cost, model);
-						if (daily[row.day]) addUsage(daily[row.day], id, t, cost, model);
+						const day = daily[row.day];
+						if (day) addUsage(day, id, t, cost, model);
 					}
 				}
 				return {
@@ -792,7 +932,9 @@ module.exports = plugin.defineWindow((ctx) => {
 				};
 			}
 			const scope = `?location%5Bdirectory%5D=${server.EncodeUri(directory)}`;
-			const integrations = resource(`/api/integration${scope}`);
+			const integrations = resource<{ data?: Integration[] }>(
+				`/api/integration${scope}`,
+			);
 			// Older quota RPCs return only the connection label. Resolve it only
 			// when the integration exposes exactly one matching credential.
 			const accounts = (subs?.rows ?? []).map((account) => {
@@ -807,7 +949,7 @@ module.exports = plugin.defineWindow((ctx) => {
 					...account,
 					connectionId:
 						account.resetCredits?.connectionId ??
-						(matches?.length === 1 ? matches[0].id : undefined),
+						(matches?.length === 1 ? matches[0]?.id : undefined),
 				};
 			});
 			const attributed =
@@ -815,11 +957,12 @@ module.exports = plugin.defineWindow((ctx) => {
 				directory &&
 				session &&
 				accounts.some((a) => a.connectionId && a.providerID !== GROK)
-					? credentialStats()
+					? credentialStats(owner, session, accounts)
 					: null;
-			function value(map, ids) {
+			function value(map: UsageMap | null | undefined, ids: string[]) {
 				const incomplete =
 					attributed?.status &&
+					!!map &&
 					(map === attributed.month || attributed.days.includes(map));
 				if (!map || (incomplete && !ids.some((id) => map.has(id)))) return "—";
 				let tokens = 0;
@@ -840,7 +983,7 @@ module.exports = plugin.defineWindow((ctx) => {
 						: `${compactTokens(tokens)} ${tr("tokens")}`;
 				return `${priced ? money(cost) : "—"} · ${count}`;
 			}
-			function usageRows(ids, days = trend, monthly = month) {
+			function usageRows(ids: string[], days = trend, monthly = month) {
 				return [
 					usageRow(tr("Today"), value(days[13], ids)),
 					usageRow(tr("Yesterday"), value(days[12], ids)),
@@ -849,7 +992,7 @@ module.exports = plugin.defineWindow((ctx) => {
 						attributed?.status &&
 							days === attributed.days &&
 							(!attributed.complete ||
-								!ids.some((id) => days.some((map) => map.has(id))))
+								!ids.some((id) => days.some((map) => map?.has(id))))
 							? "—"
 							: sparkline(
 									days.map((map) =>
@@ -864,65 +1007,63 @@ module.exports = plugin.defineWindow((ctx) => {
 				];
 			}
 			// The date the current window ends, then how long is left until then.
-			function resetLabel(at) {
+			function resetLabel(at?: number) {
 				return at && at > now
 					? `${localTimestamp(at)} · ${tr("in {{time}}", { time: duration(at - now) })}`
 					: tr("Not started");
 			}
-			function quotaAmount(row) {
-				if (!Number.isFinite(row.cap)) return undefined;
-				const spent = Number.isFinite(row.spent)
-					? row.spent
-					: Math.max(0, row.cap - row.remaining);
+			function quotaAmount(row: QuotaRow) {
+				if (row.cap === undefined || !Number.isFinite(row.cap))
+					return undefined;
+				const spent =
+					row.spent !== undefined && Number.isFinite(row.spent)
+						? row.spent
+						: Math.max(0, row.cap - row.remaining);
 				const format = row.unit === "usd" ? money : compactTokens;
 				return `${format(spent)} / ${format(row.cap)}`;
 			}
-			function resetSummary(credits) {
+			function resetSummary(credits: ResetCredits) {
 				const available = tr("{{n}} available", { n: credits.availableCount });
 				const expiresAt = firstResetExpiry(credits.entries ?? [], now);
 				if (!expiresAt) return available;
 				resetTick = true;
 				const left = expiresAt - now;
 				if (left >= 172800000) return `${duration(left)} · ${available}`;
-				const text = (value, color) =>
-					ui.text(value, {
-						size: 13.2,
-						mono: true,
-						...(color ? { color } : {}),
-						minW: 0,
-						shrink: true,
-						wrap: true,
-					});
+				const text = (value: string, color?: Color) => (
+					<text size={13.2} mono color={color} minW={0} shrink wrap>
+						{value}
+					</text>
+				);
 				const red = ui.hex("#e54545");
-				return ui.row({ align: "center", gap: 6, shrink: true, minW: 0 }, [
-					ui.box({ w: 7, h: 7, radius: 4, fill: red, shrink: false }),
-					text(duration(left), red),
-					text(`· ${available}`),
-				]);
+				return (
+					<row align="center" gap={6} shrink minW={0}>
+						<box w={7} h={7} radius={4} fill={red} shrink={false} />
+						{text(duration(left), red)}
+						{text(`· ${available}`)}
+					</row>
+				);
 			}
 			const hasGo = accounts.some((a) => a.providerID === "opencode-go");
 			const hasConsole = accounts.some((a) => a.providerID === "opencode");
 			if (!hasGo && limits?.go) {
+				const { rolling, weekly, monthly } = limits.go;
 				const bars = [
-					["rolling", "5-hour limit"],
-					["weekly", "Weekly limit"],
-					["monthly", "Monthly limit"],
-				]
-					.map(([key, label]) => {
-						const meter = limits.go[key];
-						if (!meter) return null;
-						return quotaBar(
+					{ meter: rolling, label: "5-hour limit" },
+					{ meter: weekly, label: "Weekly limit" },
+					{ meter: monthly, label: "Monthly limit" },
+				].map(
+					({ meter, label }) =>
+						meter &&
+						quotaBar(
 							tr(label),
 							meter.limited ? 100 : meter.percent,
 							resetLabel(meter.resetsAt),
-						);
-					})
-					.filter(Boolean);
+						),
+				);
 				providerCards.push(
 					usageCard(
 						"OpenCode Go",
 						providerIcon("opencode-go"),
-						null,
 						bars,
 						usageRows(["opencode-go"]),
 					),
@@ -933,7 +1074,7 @@ module.exports = plugin.defineWindow((ctx) => {
 				Array.isArray(limits?.budgets) &&
 				limits.budgets.length
 			) {
-				const bars = [];
+				const bars: UiNode[] = [];
 				for (const [index, budget] of limits.budgets.entries()) {
 					const models = (budget.models ?? []).filter((model) =>
 						Number.isFinite(model.spent),
@@ -960,7 +1101,6 @@ module.exports = plugin.defineWindow((ctx) => {
 					usageCard(
 						"OpenCode Console",
 						providerIcon("opencode"),
-						null,
 						bars,
 						usageRows(["opencode"]),
 					),
@@ -974,7 +1114,7 @@ module.exports = plugin.defineWindow((ctx) => {
 					}),
 				);
 			} else if (!subs?.rows) loading(tr("Loading subscription quotas…"));
-			function quotaTitle(account) {
+			function quotaTitle(account: Account) {
 				if (account.providerID === "opencode-go") return "OpenCode Go";
 				if (account.providerID === "opencode") return "OpenCode Console";
 				if (account.providerID === "openai") return "OpenAI (Codex)";
@@ -982,7 +1122,11 @@ module.exports = plugin.defineWindow((ctx) => {
 				if (account.providerID === "cpeopleteam") return "CpeopleTeam AI";
 				return account.providerID === "anthropic" ? "Anthropic" : "Cursor";
 			}
-			function accountTitle(account, duplicate, ordinal) {
+			function accountTitle(
+				account: Account,
+				duplicate: boolean,
+				ordinal: number,
+			) {
 				const base = `${quotaTitle(account)} · ${account.account}`;
 				if (!duplicate) return base;
 				const id =
@@ -991,7 +1135,7 @@ module.exports = plugin.defineWindow((ctx) => {
 						: String(ordinal + 1);
 				return `${base} · ${tr("Account #{{id}}", { id })}`;
 			}
-			function boundCredits(account) {
+			function boundCredits(account: Account) {
 				const credits = account.resetCredits;
 				if (!credits) return { credits: undefined, mismatch: false };
 				const connection =
@@ -1010,12 +1154,12 @@ module.exports = plugin.defineWindow((ctx) => {
 				return { credits: mismatch ? undefined : credits, mismatch };
 			}
 			// Older servers send no resetSupported and had resets only for Codex.
-			function supportsResets(account) {
+			function supportsResets(account: Account) {
 				return typeof account.resetSupported === "boolean"
 					? account.resetSupported
 					: account.providerID === "openai";
 			}
-			function accountRows(account) {
+			function accountRows(account: Account): UiNode[] {
 				if (account.providerID === GROK)
 					return [
 						...replyRows(),
@@ -1025,7 +1169,7 @@ module.exports = plugin.defineWindow((ctx) => {
 					account.connectionId &&
 					attributed &&
 					attributed.status !== UNAVAILABLE &&
-					attributed.status !== "Loading session usage…"
+					attributed.status !== LOADING
 						? usageRows(
 								[JSON.stringify([account.providerID, account.connectionId])],
 								attributed.days,
@@ -1038,10 +1182,9 @@ module.exports = plugin.defineWindow((ctx) => {
 				const bound = boundCredits(account);
 				if (bound.mismatch) {
 					rows.push(
-						ui.text(tr("Reset data belongs to another account."), {
-							size: 12,
-							color: "text-weak",
-						}),
+						<text size={12} color="text-weak">
+							{tr("Reset data belongs to another account.")}
+						</text>,
 					);
 					return rows;
 				}
@@ -1061,12 +1204,11 @@ module.exports = plugin.defineWindow((ctx) => {
 							tr("Rate Limit Resets"),
 							tr("Reset availability unknown."),
 						),
-						ui.text(
-							tr(
+						<text size={12} color="text-weak">
+							{tr(
 								"Claude no longer accepts this client version. Update the plugin.",
-							),
-							{ size: 12, color: "text-weak" },
-						),
+							)}
+						</text>,
 					);
 					return rows;
 				}
@@ -1079,42 +1221,39 @@ module.exports = plugin.defineWindow((ctx) => {
 							})
 						: tr("Expiry date unavailable");
 					rows.push(
-						ui.text(
-							typeof credit.title === "string" && credit.title
+						<text size={12} color="text-weak" py={2}>
+							{typeof credit.title === "string" && credit.title
 								? `${credit.title} · ${expiry}`
-								: expiry,
-							{ size: 12, color: "text-weak", py: 2 },
-						),
+								: expiry}
+						</text>,
 					);
 				}
-				if (!usable && credits.availableAt > now)
+				const availableAt = credits.availableAt ?? 0;
+				if (!usable && availableAt > now)
 					rows.push(
-						ui.text(
-							tr("Next reset available: {{date}}", {
-								date: localTimestamp(credits.availableAt),
-							}),
-							{ size: 12, color: "text-weak" },
-						),
+						<text size={12} color="text-weak">
+							{tr("Next reset available: {{date}}", {
+								date: localTimestamp(availableAt),
+							})}
+						</text>,
 					);
 				else if (!usable && credits.availableCount && credits.requiresLimit)
 					rows.push(
-						ui.text(tr("A reset can be used once a limit is reached."), {
-							size: 12,
-							color: "text-weak",
-						}),
+						<text size={12} color="text-weak">
+							{tr("A reset can be used once a limit is reached.")}
+						</text>,
 					);
-				if (usable && !subs.stale)
+				if (usable && !subs?.stale)
 					rows.push(
-						ui.row({ gap: 8, py: 4, align: "center" }, [
-							ui.text(
-								tr("Next reset to use: {{date}}", {
+						<row gap={8} py={4} align="center">
+							<text size={12} color="text-weak" grow={1}>
+								{tr("Next reset to use: {{date}}", {
 									date: usable.expiresAt
 										? localTimestamp(usable.expiresAt)
 										: tr("unknown"),
-								}),
-								{ size: 12, color: "text-weak", grow: 1 },
-							),
-							button(tr("Use reset"), false, async () => {
+								})}
+							</text>
+							{button(tr("Use reset"), async () => {
 								if (resetPending) return;
 								resetPending = true;
 								const dialog = ctx.GetService("Dialog");
@@ -1165,26 +1304,25 @@ module.exports = plugin.defineWindow((ctx) => {
 									resetPending = false;
 									refresh();
 								}
-							}),
-						]),
+							})}
+						</row>,
 					);
 				if (credits.availableCount > credits.entries.length)
 					rows.push(
-						ui.text(tr("Individual details are unavailable for some resets."), {
-							size: 12,
-							color: "text-weak",
-						}),
+						<text size={12} color="text-weak">
+							{tr("Individual details are unavailable for some resets.")}
+						</text>,
 					);
 				return rows;
 			}
-			const accountsByProvider = new Map();
+			const accountsByProvider = new Map<string, Account[]>();
 			for (const account of accounts) {
 				const group = accountsByProvider.get(account.providerID);
 				if (group) group.push(account);
 				else accountsByProvider.set(account.providerID, [account]);
 			}
 			for (const group of accountsByProvider.values()) {
-				const labels = new Map();
+				const labels = new Map<string, number>();
 				for (const account of group)
 					labels.set(account.account, (labels.get(account.account) ?? 0) + 1);
 				for (const [index, account] of group.entries())
@@ -1196,11 +1334,10 @@ module.exports = plugin.defineWindow((ctx) => {
 								index,
 							),
 							providerIcon(account.providerID),
-							null,
 							account.rows.map((row) =>
 								quotaBar(
 									i18n.Has(row.label) ? tr(row.label) : row.label,
-									row.usedPercent,
+									row.usedPercent ?? 0,
 									resetLabel(row.resetsAt),
 									quotaAmount(row),
 								),
@@ -1211,30 +1348,30 @@ module.exports = plugin.defineWindow((ctx) => {
 			}
 			// The provider-wide cards already include unattributed spend.
 			// Only split it out where we display individual subscriptions.
-			for (const [providerID, group] of accountsByProvider) {
+			for (const [providerID, [account]] of accountsByProvider) {
 				const id = JSON.stringify([providerID, ""]);
-				if (attributed?.month.has(id))
+				if (account && attributed?.month.has(id))
 					providerCards.push(
 						usageCard(
-							`${quotaTitle(group[0])} · ${tr("Unattributed")}`,
+							`${quotaTitle(account)} · ${tr("Unattributed")}`,
 							providerIcon(providerID),
-							null,
 							[],
 							[
 								...usageRows([id], attributed.days, attributed.month),
 								...(attributed.status
 									? [
-											ui.text(tr(attributed.status), {
-												size: 12,
-												color: "text-weak",
-											}),
+											<text size={12} color="text-weak">
+												{tr(attributed.status)}
+											</text>,
 										]
 									: []),
 							],
 						),
 					);
 			}
-			const providers = resource(`/api/provider${scope}`);
+			const providers = resource<{ data?: Provider[] }>(
+				`/api/provider${scope}`,
+			);
 			if (
 				providers?.status === "ready" &&
 				integrations?.status === "ready" &&
@@ -1252,7 +1389,7 @@ module.exports = plugin.defineWindow((ctx) => {
 				);
 				const others = providers.json.data.filter(
 					(provider) =>
-						connected.has(provider.integrationID) &&
+						connected.has(provider.integrationID ?? "") &&
 						!subs?.rows?.some(
 							(account) => account.providerID === provider.id,
 						) &&
@@ -1264,7 +1401,6 @@ module.exports = plugin.defineWindow((ctx) => {
 						usageCard(
 							provider.name,
 							providerIcon(provider.integrationID ?? provider.id),
-							null,
 							[],
 							[
 								...(provider.id === "cpeopleteam"
@@ -1312,7 +1448,8 @@ module.exports = plugin.defineWindow((ctx) => {
 				owner && directory && project && session
 					? history(owner, directory, session, from)
 					: null;
-			if (!projectScan) line(tr("Project session usage unavailable."));
+			if (!projectScan || !session || !project)
+				line(tr("Project session usage unavailable."));
 			else {
 				const scan = projectScan;
 				if (scan.retryAt && !scan.legacy) failed = true;
@@ -1324,14 +1461,14 @@ module.exports = plugin.defineWindow((ctx) => {
 				if (scan.legacy) {
 					// Session.usage is the last step, not a session total. Desktop's
 					// cost includes descendants and is independent of the period.
-					if (Number.isFinite(session.cost) && session.cost > 0)
+					if (session.cost !== undefined && session.cost > 0)
 						nodes.push(
 							usageRow(
 								`${tr("This session")} · ${tr("All time")}`,
 								money(session.cost),
 							),
 						);
-					const stats = resource(
+					const stats = resource<Stats>(
 						`/api/experimental/session/stats?from=${from}&to=${snapshot}&project=${server.EncodeUri(project)}&timezone=UTC&tools=none`,
 					);
 					const data = stats?.json?.data;
@@ -1341,21 +1478,22 @@ module.exports = plugin.defineWindow((ctx) => {
 						stats?.status === "ready" &&
 						data?.range?.from === from &&
 						(data.range.to === snapshot ||
-							("stale" in stats && stats.stale && data.range.to < snapshot))
+							(stats.stale && data.range.to < snapshot))
 					) {
 						const t = data.tokens;
-						const usable = [
-							t?.input,
-							t?.output,
-							t?.reasoning,
-							t?.cache?.read,
-							t?.cache?.write,
-						].every((n) => Number.isSafeInteger(n) && n >= 0);
+						const usable =
+							t &&
+							[
+								t.input,
+								t.output,
+								t.reasoning,
+								t.cache?.read,
+								t.cache?.write,
+							].every((n) => Number.isSafeInteger(n) && n >= 0);
 						nodes.push(
 							usageCard(
 								tr("Project statistics for this period"),
 								"usage-chart",
-								null,
 								[],
 								[
 									usageRow(
@@ -1372,19 +1510,18 @@ module.exports = plugin.defineWindow((ctx) => {
 						);
 					}
 				}
-				const showTokens = (value) =>
-					Number.isFinite(value) ? compactTokens(value) : "—";
-				const result = scan.rows;
-				const currentRow = session
-					? result.find((row) => row.id === session.id)
-					: undefined;
+				const showTokens = (value?: number) =>
+					value !== undefined && Number.isFinite(value)
+						? compactTokens(value)
+						: "—";
+				const result = scan.rows.filter(isSession);
+				const currentRow = result.find((row) => row.id === session.id);
 				if (currentRow)
 					nodes.push(
-						ui.row({ w: "full", align: "start" }, [
-							usageCard(
+						<row w="full" align="start">
+							{usageCard(
 								currentRow.title,
 								"usage-chart",
-								null,
 								[],
 								[
 									usageRow(tr("Tokens"), showTokens(currentRow.tokens)),
@@ -1392,8 +1529,8 @@ module.exports = plugin.defineWindow((ctx) => {
 									usageRow(tr("Cost"), money(currentRow.cost)),
 									usageRow(tr("Updated"), localTimestamp(currentRow.updated)),
 								],
-							),
-						]),
+							)}
+						</row>,
 					);
 				const rows = currentRow
 					? result.filter((row) => row !== currentRow)
@@ -1406,34 +1543,27 @@ module.exports = plugin.defineWindow((ctx) => {
 						...cardRows(
 							rows.slice(scan.offset, scan.offset + SESSION_PAGE).map((row) =>
 								usageCard(
-									ui.box(
-										{
-											clip: true,
-											grow: 1,
-											minW: 0,
-											shrink: true,
-											label: row.title,
-											role: "link",
-											cursor: "pointer",
-											focusable: true,
-											onPress: view.Handler(() =>
-												sessionTabs.Open({
-													server: owner,
-													sessionId: row.id,
-												}),
-											),
-										},
-										[
-											ui.text(row.title, {
-												size: 15,
-												weight: "semibold",
-												w: "full",
-												wrap: true,
+									<box
+										clip
+										grow={1}
+										minW={0}
+										shrink
+										label={row.title}
+										role="link"
+										cursor="pointer"
+										focusable
+										onPress={view.Handler(() =>
+											sessionTabs.Open({
+												server: owner,
+												sessionId: row.id,
 											}),
-										],
-									),
+										)}
+									>
+										<text size={15} weight="semibold" w="full" wrap>
+											{row.title}
+										</text>
+									</box>,
 									"usage-chart",
-									null,
 									[],
 									[
 										usageRow(tr("Tokens"), showTokens(row.tokens)),
@@ -1447,24 +1577,24 @@ module.exports = plugin.defineWindow((ctx) => {
 						),
 					);
 				if (rows.length > SESSION_PAGE) {
-					const controls = [];
+					const controls: UiNode[] = [];
 					const offset = scan.offset;
-					function move(delta) {
+					function move(delta: number) {
 						scan.offset = offset + delta;
 						changed.Fire();
 					}
 					if (scan.offset > 0)
-						controls.push(
-							button(tr("Previous"), false, () => move(-SESSION_PAGE)),
-						);
+						controls.push(button(tr("Previous"), () => move(-SESSION_PAGE)));
 					controls.push(
-						ui.text(
-							`${scan.offset + 1}–${Math.min(scan.offset + SESSION_PAGE, rows.length)} / ${rows.length}`,
-						),
+						<text>{`${scan.offset + 1}–${Math.min(scan.offset + SESSION_PAGE, rows.length)} / ${rows.length}`}</text>,
 					);
 					if (scan.offset + SESSION_PAGE < rows.length)
-						controls.push(button(tr("Next"), false, () => move(SESSION_PAGE)));
-					nodes.push(ui.row({ gap: 8, align: "center" }, controls));
+						controls.push(button(tr("Next"), () => move(SESSION_PAGE)));
+					nodes.push(
+						<row gap={8} align="center">
+							{controls}
+						</row>,
+					);
 				}
 			}
 		} else if (tab === "Activity") {
@@ -1473,20 +1603,19 @@ module.exports = plugin.defineWindow((ctx) => {
 				ranges = activityRanges(today, (ms) => system.UtcOffset(ms));
 				rangeKey = zoneKey;
 			}
-			const rows = [];
+			const rows: DaySteps[] = [];
 			let complete = Boolean(owner);
 			if (complete) {
 				for (const { from, to, zone } of ranges) {
 					const path = `/api/experimental/session/stats?from=${from}&to=${to}&timezone=${server.EncodeUri(zone)}&tools=none`;
-					const res = read(path);
+					const res = read<Stats>(path);
 					const data = res.json?.data;
 					if (res.status === "error") failed = true;
 					if (res.status === "loading") pending = true;
 					if (
 						res.status !== "ready" ||
 						data?.range?.from !== from ||
-						(data.range.to !== to &&
-							!("stale" in res && res.stale && data.range.to < to)) ||
+						(data.range.to !== to && !(res.stale && data.range.to < to)) ||
 						!Array.isArray(data.activity) ||
 						!data.activity.every(
 							(row) =>
@@ -1507,7 +1636,6 @@ module.exports = plugin.defineWindow((ctx) => {
 						usageCard(
 							tr("Last 365 days"),
 							"usage-chart",
-							null,
 							[],
 							[
 								usageRow(
@@ -1568,9 +1696,11 @@ module.exports = plugin.defineWindow((ctx) => {
 			nodes.splice(
 				1,
 				0,
-				outdated
-					? ui.text(tr("Could not update. Showing earlier data."))
-					: loadingBar(tr("Showing earlier data. Updating…")),
+				outdated ? (
+					<text>{tr("Could not update. Showing earlier data.")}</text>
+				) : (
+					loadingBar(tr("Showing earlier data. Updating…"))
+				),
 			);
 		if (
 			failed &&
@@ -1581,12 +1711,13 @@ module.exports = plugin.defineWindow((ctx) => {
 			nodes.splice(
 				1,
 				0,
-				ui.row({ justify: "end" }, [button(tr("Refresh"), false, refresh)]),
+				<row justify="end">{button(tr("Refresh"), refresh)}</row>,
 			);
 		if (tab !== "Providers") armResetCountdown(false);
-		return ui.col(
-			{ h: "full", minH: 0, gap: 8, pad: 12, scrollY: true },
-			nodes,
+		return (
+			<col h="full" minH={0} gap={8} pad={12} scrollY>
+				{nodes}
+			</col>
 		);
 	}
 	function refresh() {
@@ -1608,22 +1739,25 @@ module.exports = plugin.defineWindow((ctx) => {
 		id: "header",
 		at: "session.header",
 		render: (view, props) => {
-			if (!props.active || !props.sessionId) return null;
-			return ui.button({
-				icon: "usage-chart",
-				size: "small",
-				variant: "ghost",
-				label: tr("My usage"),
-				help: tr("My usage"),
-				onPress: view.Handler(() => {
-					reopen();
-					layout.OpenPanel("main", {
-						sessionId: props.sessionId,
-						mode: "select",
-						pane: "side",
-					});
-				}),
-			});
+			const { active, sessionId } = props;
+			if (!active || !sessionId) return null;
+			return (
+				<button
+					icon="usage-chart"
+					size="small"
+					variant="ghost"
+					label={tr("My usage")}
+					help={tr("My usage")}
+					onPress={view.Handler(() => {
+						reopen();
+						layout.OpenPanel("main", {
+							sessionId,
+							mode: "select",
+							pane: "side",
+						});
+					})}
+				/>
+			);
 		},
 	});
 	ctx.AddPanel({
@@ -1660,8 +1794,7 @@ module.exports = plugin.defineWindow((ctx) => {
 		slash: { name: "my-usage", arguments: true },
 		enabled: () => !!sessions.Routed(),
 		run(input) {
-			const value = input?.trim();
-			period = periods.includes(value) ? value : "7d";
+			period = periodOf(input?.trim()) ?? "7d";
 			open();
 		},
 	});

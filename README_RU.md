@@ -23,7 +23,7 @@
 
 ## Состав
 
-- `plugins/usage-insights` — нативный плагин OpenCode Desktop.
+- `plugins/usage-insights` — нативный плагин OpenCode Desktop, нужен OpenCode Desktop 2.6.7 или новее (контракт GUI 1.23).
 - `src/opencode-server.ts` — серверный пакет OpenCode: RPC `my-usage-subscriptions` и `@eremezov/opencode-usage.subscriptions` с методами `quotas` и `applyReset`.
 - `rust/usage.rs` — WASM-свёртка расхода по моделям и провайдерам.
 - `rust/usage-core` — Rust-ядро нормализации квот и свёртки по провайдерам, упакованное как построчный stdio sidecar.

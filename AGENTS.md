@@ -2,7 +2,7 @@
 
 ## Область проекта
 
-Репозиторий содержит OpenCode-код плагина Usage: серверный пакет `src/opencode-server.ts` регистрирует RPC квот подписок, `plugins/usage-insights` — нативный плагин OpenCode Desktop.
+Репозиторий содержит OpenCode-код плагина Usage: серверный пакет `src/opencode-server.ts` регистрирует RPC квот подписок, `plugins/usage-insights` — нативный плагин OpenCode Desktop на Psychoscript с TSX (контракт GUI `1.23`). OpenCode читает `.tsx` сам, шага сборки у экрана нет.
 
 Репозиторий только для OpenCode: точки входа других агентов, marketplace и чтение чужих сессий сюда не добавляйте.
 
@@ -14,7 +14,7 @@
 npm run check
 ```
 
-Агрегатор запускает lint, typecheck, сборку WASM, тесты и `version:check`. Тесты не должны собирать проект повторно. Отдельная проверка манифеста и типов плагина OpenCode требует сети: `npm run check:opencode`.
+Агрегатор запускает lint, typecheck, сборку WASM, тесты и `version:check`. Тесты не должны собирать проект повторно. Типы экрана берутся из `@opencode/plugin` и проверяются в `npm run typecheck`; `npm run check:opencode` отдельно проверяет манифест и типы экрана, сеть ему не нужна. В Psychoscript нельзя `enum`, `namespace`, `#private` и поля в параметрах конструктора.
 
 ## Версии и выпуск
 

@@ -1,7 +1,6 @@
 id = "usage-insights"
 name = "Usage"
-version = "1.0.7"
-contract = "1.19"
+version = "1.1.0"
+contract = "1.23"
 capabilities = ["server-write"]
-entry = "init.js"
 description = "Project and session usage, provider limits"

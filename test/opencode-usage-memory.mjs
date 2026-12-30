@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { readFileSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { getHeapStatistics } from "node:v8";
-import { runInNewContext } from "node:vm";
 import { usagePrices } from "../src/model-prices.ts";
 import { historyPage } from "../src/usage-history.ts";
+import { loadGui } from "./gui-module.ts";
 import {
 	cost,
 	expected,
@@ -195,6 +195,7 @@ if (mode === "server") {
 let hold;
 const server = {
 	EncodeUri: encodeURIComponent,
+	OnEvent: () => ({ Connect() {} }),
 	Resource(path) {
 		assert(!/^\/api\/(model|session)/.test(path));
 		if (path.includes("/stats"))
@@ -278,17 +279,10 @@ const ctx = {
 		close = panel.onClose;
 	},
 };
-function load(id) {
-	if (id === "@opencode/plugin") return { defineWindow: (fn) => fn };
-	if (id === "@opencode/ui") return ui;
-	const module = { exports: {} };
-	runInNewContext(readFileSync(`plugins/usage-insights/${id}.js`, "utf8"), {
-		module,
-		require: load,
-	});
-	return module.exports;
-}
-load("init")(ctx);
+loadGui("init", {
+	"@opencode/plugin": { defineWindow: (register) => register(ctx) },
+	"@opencode/ui": ui,
+});
 function draw() {
 	cells.length = 0;
 	buttons.clear();

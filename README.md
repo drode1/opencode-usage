@@ -23,7 +23,7 @@ For an optional estimate, place `usage-estimate.json` beside `opencode.db` with 
 
 ## Contents
 
-- `plugins/usage-insights`: native OpenCode Desktop plugin.
+- `plugins/usage-insights`: native OpenCode Desktop plugin, needs OpenCode Desktop 2.6.7 or newer (GUI contract 1.23).
 - `src/opencode-server.ts`: OpenCode server package with the RPC `my-usage-subscriptions` and `@eremezov/opencode-usage.subscriptions` (methods `quotas` and `applyReset`).
 - `rust/usage.rs`: WASM aggregation of usage by model and provider.
 - `rust/usage-core`: Rust quota-normalization and provider-rollup core, packaged as a line-oriented stdio sidecar.

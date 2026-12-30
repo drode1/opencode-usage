@@ -1,3 +1,5 @@
+import type { DaySteps, Tr } from "./types";
+
 const months = [
 	"Jan",
 	"Feb",
@@ -13,19 +15,19 @@ const months = [
 	"Dec",
 ];
 
-function monthDays(year) {
+function monthDays(year: number) {
 	const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
 	return [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 }
 
-/** @param {number} today Days since 1970-01-01.
- * @param {{date:string, steps:number}[] | null} rows Complete daily statistics, if available. */
-function calendar(
-	today,
-	rows,
-	tr = (key, args) => key.replace(/{{(\w+)}}/g, (_, k) => String(args[k])),
+/** `today` counts days since 1970-01-01. `rows` are the complete daily statistics, if available. */
+export function calendar(
+	today: number,
+	rows: DaySteps[] | null,
+	tr: Tr = (key, args) =>
+		key.replace(/{{(\w+)}}/g, (_, k: string) => String(args?.[k])),
 ) {
-	const totals = {};
+	const totals: Record<string, number> = {};
 	for (const row of rows ?? []) {
 		totals[row.date] = (totals[row.date] ?? 0) + row.steps;
 	}
@@ -41,12 +43,19 @@ function calendar(
 			lengths = monthDays(++year);
 		}
 	}
-	while (remaining >= lengths[month]) {
-		remaining -= lengths[month];
+	const monthLength = () => lengths[month] ?? 31;
+	while (remaining >= monthLength()) {
+		remaining -= monthLength();
 		advanceMonth();
 	}
 	let day = remaining + 1;
-	const days = [];
+	const days: {
+		date: string;
+		level: number;
+		weekday: number;
+		month: string;
+		label: string;
+	}[] = [];
 	for (let i = 0; i < 365; i++) {
 		const date = `${year}-${month < 9 ? "0" : ""}${month + 1}-${day < 10 ? "0" : ""}${day}`;
 		const partial = rows === null;
@@ -58,13 +67,13 @@ function calendar(
 			date,
 			level,
 			weekday: (first + i + 4) % 7,
-			month: day === 1 ? months[month] : "",
+			month: day === 1 ? (months[month] ?? "") : "",
 			label:
 				level < 0
 					? `${String(day).padStart(2, "0")}.${String(month + 1).padStart(2, "0")}.${year}\n${tr("model steps unavailable")}`
 					: `${String(day).padStart(2, "0")}.${String(month + 1).padStart(2, "0")}.${year}\n${tr("{{n}} model steps", { n: steps })}`,
 		});
-		if (++day > lengths[month]) {
+		if (++day > monthLength()) {
 			day = 1;
 			advanceMonth();
 		}
@@ -72,20 +81,23 @@ function calendar(
 	return days;
 }
 
-function localDay(milliseconds, offsetSeconds) {
+export function localDay(milliseconds: number, offsetSeconds: number) {
 	return Math.floor((milliseconds + offsetSeconds * 1000) / 86400000);
 }
 
 // Use fixed offsets on either side of clock changes. Psychoscript need not expose Intl.
-function activityRanges(today, offsetAt) {
+export function activityRanges(
+	today: number,
+	offsetAt: (ms: number) => number,
+) {
 	const dayMs = 86400000;
 	// Scan past each edge, then clip each interval at local midnight.
 	const start = (today - 365) * dayMs;
 	const end = (today + 2) * dayMs;
-	const ranges = [];
+	const ranges: { from: number; to: number; zone: string }[] = [];
 	let from = start;
 	let offset = offsetAt(start);
-	function add(to) {
+	function add(to: number) {
 		const minutes = Math.abs(offset) / 60;
 		const hh = Math.floor(minutes / 60);
 		const mm = minutes % 60;
@@ -114,5 +126,3 @@ function activityRanges(today, offsetAt) {
 	if (from < end) add(end);
 	return ranges;
 }
-
-module.exports = { calendar, localDay, activityRanges };

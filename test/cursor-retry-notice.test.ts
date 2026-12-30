@@ -1,36 +1,29 @@
-import { readFileSync } from "node:fs";
-import { runInNewContext } from "node:vm";
 import { expect, it } from "vitest";
-
-const source = readFileSync("plugins/usage-insights/init.js", "utf8");
-const start = source.indexOf("function watchCursorRetries");
-const end = source.indexOf("module.exports = plugin.defineWindow");
+import { loadGui, plain } from "./gui-module.js";
 
 it("shows one toast for a Cursor retry that several locations report", () => {
 	let listener: (event: unknown) => void = () => {};
 	const toasts: unknown[] = [];
 	const scopes: unknown[] = [];
-	runInNewContext(
-		`${source.slice(start, end)}; watchCursorRetries(ctx, server, tr)`,
+	const { watchCursorRetries } = loadGui("init", {
+		"@opencode/plugin": { defineWindow: () => {} },
+		"@opencode/ui": {},
+	}) as {
+		watchCursorRetries: (ctx: object, server: object, tr: unknown) => void;
+	};
+	watchCursorRetries(
+		{ GetService: () => ({ Show: (spec: unknown) => toasts.push(spec) }) },
 		{
-			Date,
-			Map,
-			tr: (key: string, args: { seconds: number }) =>
-				key.replace("{{seconds}}", String(args.seconds)),
-			ctx: {
-				GetService: () => ({ Show: (spec: unknown) => toasts.push(spec) }),
-			},
-			server: {
-				OnEvent: (type: string, scope: unknown) => {
-					scopes.push([type, scope]);
-					return {
-						Connect: (fn: typeof listener) => {
-							listener = fn;
-						},
-					};
-				},
+			OnEvent: (type: string, scope: unknown) => {
+				scopes.push([type, scope]);
+				return {
+					Connect: (fn: typeof listener) => {
+						listener = fn;
+					},
+				};
 			},
 		},
+		plain,
 	);
 	listener({ data: { sessionID: "ses", seconds: 30 } });
 	listener({ data: { sessionID: "ses", seconds: 30 } });
