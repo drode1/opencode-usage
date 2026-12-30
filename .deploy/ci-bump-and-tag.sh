@@ -30,11 +30,38 @@ tag_commit() {
 }
 
 api_base="${GITHUB_SERVER_URL%/}/api/v1/repos/${GITHUB_REPOSITORY}"
+bump_details() {
+  local version=$1 previous=$2
+  python3 - "$previous" "$version" <<'PY'
+import sys
+
+def parse(value):
+    try:
+        return tuple(int(part) for part in value.removeprefix("v").split("."))
+    except ValueError:
+        return None
+
+previous = parse(sys.argv[1])
+current = parse(sys.argv[2])
+if current is None or previous is None or len(current) != 3 or len(previous) != 3:
+    previous = current = (0, 0, 0)
+if current[0] != previous[0]:
+    kind, reason = "MAJOR", "Ломающие изменения или несовместимая миграция."
+elif current[1] != previous[1]:
+    kind, reason = "MINOR", "Обратно совместимые возможности и добавления."
+else:
+    kind, reason = "PATCH", "Обратно совместимые исправления и внутренние изменения."
+print(kind)
+print(reason)
+PY
+}
 create_release() {
   local tag=$1
-  local payload body code
-  payload=$(TAG="$tag" REF="$GITHUB_REF_NAME" python3 -c \
-    'import json, os; tag=os.environ["TAG"]; ref=os.environ["REF"]; print(json.dumps({"tag_name":tag,"target_commitish":ref,"name":"Релиз "+tag,"body":"Автоматический релиз из "+ref}, ensure_ascii=False))')
+  local payload body code kind reason previous_tag
+  previous_tag=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-version:refname | grep -vx "$tag" | head -n 1 || true)
+  { read -r kind; read -r reason; } < <(bump_details "${tag#v}" "${previous_tag:-}")
+  payload=$(TAG="$tag" REF="$GITHUB_REF_NAME" KIND="$kind" REASON="$reason" python3 -c \
+    'import json, os; tag=os.environ["TAG"]; ref=os.environ["REF"]; kind=os.environ["KIND"]; reason=os.environ["REASON"]; body=f"Автоматический релиз из {ref}.\n\nПовышение: {kind}.\nПричина: {reason}"; print(json.dumps({"tag_name":tag,"target_commitish":ref,"name":"Релиз "+tag,"body":body}, ensure_ascii=False))')
   body=$(mktemp)
   code=$(curl -sS -o "$body" -w '%{http_code}' \
     --request POST \

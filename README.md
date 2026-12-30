@@ -7,7 +7,7 @@
 
 > **Disclaimer.** This is an independent plugin. It is not affiliated with, endorsed by or maintained by the OpenCode project or Anomaly.
 
-A usage plugin for OpenCode: the **Usage** window in OpenCode Desktop and a server RPC with subscription quotas for Cursor, Grok Bot, Codex, Claude and OpenCode. Go and Console limits are read per connection without changing the active workspace. Release tags `vX.Y.Z` point to a commit with the built `dist/` (`usage.wasm` and the platform Rust sidecar).
+A usage plugin for OpenCode: the **Usage** window in OpenCode Desktop and a server RPC with subscription quotas for Cursor, Grok Bot, Codex, Claude and OpenCode. Go and Console limits are read per connection without changing the active workspace. Release tags `vX.Y.Z` point to a commit with the built `dist/usage.wasm`. The server uses the packaged Rust sidecar when a binary for the current platform is present and falls back to the built-in TypeScript implementation otherwise.
 
 **Grok Bot.** With the browser sign-in of the [Grok Bot plugin](https://github.com/drode1/opencode-grok-bot), its card shows the limits of the whole Grok Build (formerly Cursor) account, not of bots alone. Grok Bot reports no tokens or cost, so the card counts replies in OpenCode chats, including those copied from the Grok Bot app; Grok Bot chats do not appear on the Sessions tab. The desktop app login gives no limits, only reply counts.
 
@@ -28,7 +28,7 @@ For an optional estimate, place `usage-estimate.json` beside `opencode.db` with 
 - `rust/usage.rs`: WASM aggregation of usage by model and provider.
 - `rust/usage-core`: Rust quota-normalization and provider-rollup core, packaged as a line-oriented stdio sidecar.
 
-The server adapter keeps network access, provider response-shape extraction and RPC registration in TypeScript. Percentage and Cursor money normalization execute through the packaged Rust sidecar at runtime. The existing WASM asset remains for compatibility with the current usage window contract.
+The server adapter keeps network access, provider response-shape extraction and RPC registration in TypeScript. Percentage and Cursor money normalization execute through the packaged Rust sidecar when available and use the equivalent TypeScript fallback otherwise. The existing WASM asset remains for compatibility with the current usage window contract.
 
 ## Install
 

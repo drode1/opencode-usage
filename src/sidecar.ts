@@ -74,11 +74,21 @@ export function resolveUsageSidecarPath(): string {
 	return path;
 }
 
-function call(command: string, fields: string[]): string[] {
+function availableSidecarPath(): string | undefined {
+	try {
+		return resolveUsageSidecarPath();
+	} catch {
+		return undefined;
+	}
+}
+
+function call(command: string, fields: string[]): string[] | undefined {
+	const sidecarPath = availableSidecarPath();
+	if (!sidecarPath) return undefined;
 	const request = `${[PROTOCOL, command, ...fields].join("\t")}\n`;
 	let output: string;
 	try {
-		output = execFileSync(resolveUsageSidecarPath(), [], {
+		output = execFileSync(sidecarPath, [], {
 			input: request,
 			encoding: "utf8",
 			maxBuffer: MAX_OUTPUT_BYTES,
@@ -127,6 +137,11 @@ function resultNumber(value: string | undefined, name: string): number {
 
 export function quotaPercentage(value: number): QuotaPercentage {
 	const values = call("percentage", [finite(value, "percentage")]);
+	if (!values) {
+		if (value < 0) throw new Error("percentage value is out of range");
+		const usedPercent = Math.min(100, value);
+		return { usedPercent, remaining: Math.max(0, 100 - usedPercent) };
+	}
 	if (values.length !== 2)
 		throw new Error(
 			"OpenCode Usage Rust sidecar returned an invalid percentage",
@@ -151,6 +166,26 @@ export function quotaDollarRow(
 			? "-"
 			: finite(reportedPercent, "reportedPercent"),
 	]);
+	if (!values) {
+		if (limit <= 0 || remaining < 0 || used < 0)
+			throw new Error("dollar-row values are out of range");
+		let usedPercent: number;
+		if (reportedPercent === undefined) {
+			usedPercent = (1 - remaining / limit) * 100;
+		} else {
+			if (reportedPercent < 0)
+				throw new Error("dollar-row values are out of range");
+			usedPercent = Math.min(100, reportedPercent);
+		}
+		return {
+			usedPercent,
+			remaining:
+				reportedPercent === undefined
+					? remaining
+					: (1 - usedPercent / 100) * limit,
+			spent: reportedPercent === undefined ? used : (usedPercent / 100) * limit,
+		};
+	}
 	if (values.length !== 3)
 		throw new Error(
 			"OpenCode Usage Rust sidecar returned an invalid dollar row",
@@ -188,6 +223,22 @@ export function providerRollup(
 		);
 	}
 	const values = call("rollup", fields);
+	if (!values) {
+		const totals = new Map<string, ProviderRollup>();
+		for (const model of models) {
+			const total = totals.get(model.provider);
+			if (total) {
+				total.tokens += model.tokens;
+				total.cached += model.cached;
+				total.cost += model.cost;
+			} else {
+				totals.set(model.provider, { ...model });
+			}
+		}
+		return [...totals.values()].sort(
+			(left, right) => right.tokens - left.tokens,
+		);
+	}
 	const count = Number(values[0]);
 	if (
 		!Number.isSafeInteger(count) ||
