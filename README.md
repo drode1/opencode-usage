@@ -32,15 +32,19 @@ The server adapter keeps network access, provider response-shape extraction and 
 
 ## Install
 
-**OpenCode, Usage.** The package exports `plugins/usage-insights/plugin.toml` as `./gui-experimental`. Skip manual installation if the Git package is active. Manual installation: Download `usage-insights-opencode-plugin-vX.Y.Z.zip` from [Releases](https://github.com/drode1/opencode-usage/releases) or take `plugins/usage-insights` from the tag, and copy the whole folder to `<data>/plugins/usage-insights`. On macOS `<data>` is `~/Library/Application Support/opencode`. Allow the plugin on first start and grant `server-write`: OpenCode needs it for RPC calls over POST. Spending a rate limit reset (Codex or Claude) still asks for its own confirmation. Each limit shows the date its window ends and the time left until then.
-
-**Server package.** Pin an exact tag in `opencode.json`, then restart OpenCode:
+Add the exact release tag to `plugins` in `opencode.json` and restart OpenCode. Use the SSH address of the Forgejo repository. The tag fixes the installed version:
 
 ```json
 "plugins": [
-  "git+https://github.com/drode1/opencode-usage.git#vX.Y.Z"
+  "git+ssh://git@git.eremezov.ru/e.remezov/opencode-usage.git#vX.Y.Z"
 ]
 ```
+
+OpenCode installs the package from the repository without manual cloning. The package exports `plugins/usage-insights/plugin.toml` as `./gui-experimental`. Allow the plugin on first start and grant `server-write`: OpenCode needs it for RPC calls over POST. Spending a rate limit reset (Codex or Claude) still asks for its own confirmation. Each limit shows the date its window ends and the time left until then.
+
+## Rollback
+
+Set the `opencode.json` plugin ref to an earlier release tag, for example `#v1.0.5`, and restart OpenCode. OpenCode loads that version from the same git+ssh repository. Keep the versioned ref in `opencode.json`; do not delete the plugin folder manually.
 
 ## Development
 

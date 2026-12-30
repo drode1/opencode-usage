@@ -32,15 +32,19 @@
 
 ## Установка
 
-**OpenCode, Usage.** Пакет подключает `./gui-experimental` через `plugins/usage-insights/plugin.toml`. Если плагин уже загружен из Git, не ставьте вторую копию. Для ручной установки: Скачайте `usage-insights-opencode-plugin-vX.Y.Z.zip` из [Releases](https://github.com/drode1/opencode-usage/releases) или возьмите `plugins/usage-insights` из тега и скопируйте папку целиком в `<data>/plugins/usage-insights`. В macOS `<data>` — `~/Library/Application Support/opencode`. При первом запуске подтвердите включение плагина и разрешение `server-write`: OpenCode требует его для вызовов RPC через POST. Использование сброса лимитов (Codex или Claude) по-прежнему требует отдельного подтверждения. У каждого лимита видно, когда закончится текущее окно и сколько до этого осталось.
-
-**Серверный пакет.** Закрепите точный тег в `opencode.json` и перезапустите OpenCode:
+Добавьте точный тег выпуска в `plugins` в `opencode.json` и перезапустите OpenCode. Используйте SSH-адрес репозитория Forgejo. Тег фиксирует установленную версию:
 
 ```json
 "plugins": [
-  "git+https://github.com/drode1/opencode-usage.git#vX.Y.Z"
+  "git+ssh://git@git.eremezov.ru/e.remezov/opencode-usage.git#vX.Y.Z"
 ]
 ```
+
+OpenCode устанавливает пакет из репозитория без ручного клонирования. Пакет подключает `plugins/usage-insights/plugin.toml` через `./gui-experimental`. При первом запуске подтвердите включение плагина и разрешение `server-write`: OpenCode требует его для вызовов RPC через POST. Использование сброса лимитов (Codex или Claude) по-прежнему требует отдельного подтверждения. У каждого лимита видно, когда закончится текущее окно и сколько до этого осталось.
+
+## Откат
+
+Укажите в `opencode.json` более ранний тег выпуска, например `#v1.0.5`, и перезапустите OpenCode. OpenCode загрузит эту версию из того же git+ssh репозитория. Оставьте версионную ссылку в `opencode.json`; не удаляйте папку плагина вручную.
 
 ## Разработка
 
