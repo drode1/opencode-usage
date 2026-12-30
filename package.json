@@ -10,12 +10,16 @@
 	"scripts": {
 		"check:opencode": "sh scripts/check-opencode-plugin.sh",
 		"bundle": "sh scripts/build-opencode-wasm.sh",
+		"bundle:sidecar": "node .deploy/build-sidecar.mjs",
 		"test": "vitest run",
+		"test:rust": "cargo test --locked --manifest-path rust/usage-core/Cargo.toml",
+		"test:rust:fmt": "cargo fmt --all --manifest-path rust/usage-core/Cargo.toml -- --check",
+		"test:rust:clippy": "cargo clippy --locked --manifest-path rust/usage-core/Cargo.toml --all-targets -- -D warnings",
 		"lint": "biome check .",
 		"typecheck": "tsc --noEmit",
 		"version:bump": ".deploy/bump-version.sh",
 		"version:check": ".deploy/validate-versions.sh",
-		"check": "npm run lint && npm run typecheck && npm run bundle && npm test && npm run version:check && node scripts/check-package.cjs"
+		"check": "npm run lint && npm run typecheck && npm run bundle && npm run bundle:sidecar && npm test && npm run test:rust && npm run test:rust:fmt && npm run test:rust:clippy && npm run version:check && node scripts/check-package.cjs"
 	},
 	"overrides": {
 		"cross-spawn": "7.1.2",
@@ -38,6 +42,7 @@
 	"files": [
 		"src",
 		"plugins/usage-insights",
-		"dist/usage.wasm"
+		"dist/usage.wasm",
+		"dist/sidecar"
 	]
 }

@@ -1,0 +1,13 @@
+[package]
+name = "usage-core"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "opencode-usage-sidecar"
+path = "src/main.rs"

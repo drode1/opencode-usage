@@ -6,6 +6,7 @@ import type {
 	ResetResult,
 	SubscriptionQuota,
 } from "./opencode-subscription-rpc.js";
+import { quotaDollarRow, quotaPercentage } from "./sidecar.js";
 
 const CURSOR_USAGE = "https://api2.cursor.sh/auth/usage";
 const CURSOR_SUMMARY = "https://cursor.com/api/usage-summary";
@@ -63,12 +64,13 @@ function percentage(
 ): QuotaRow[] {
 	const used = number(value);
 	if (used === undefined) return [];
+	const normalized = quotaPercentage(used);
 	return [
 		{
 			label,
 			window,
-			usedPercent: Math.min(100, used),
-			remaining: Math.max(0, 100 - used),
+			usedPercent: normalized.usedPercent,
+			remaining: normalized.remaining,
 			unit: "percent",
 			resetsAt,
 		},
@@ -99,22 +101,20 @@ function cursorDollars(
 	}
 	if (amount?.limit === undefined || amount.remaining === undefined) return [];
 	const used = useReportedPercent ? number(bucket[percentField]) : undefined;
-	const usedPercent = Math.min(
-		100,
-		used ?? (1 - amount.remaining / amount.limit) * 100,
+	const normalized = quotaDollarRow(
+		amount.limit,
+		amount.remaining,
+		amount.used ?? 0,
+		used,
 	);
 	return [
 		{
 			label,
 			window,
-			usedPercent,
-			remaining:
-				used === undefined
-					? amount.remaining
-					: (1 - usedPercent / 100) * amount.limit,
+			usedPercent: normalized.usedPercent,
+			remaining: normalized.remaining,
 			cap: amount.limit,
-			spent:
-				used === undefined ? amount.used : (usedPercent / 100) * amount.limit,
+			spent: normalized.spent,
 			unit: "usd",
 			resetsAt,
 		},

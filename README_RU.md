@@ -7,7 +7,7 @@
 
 > **Дисклеймер.** Это независимый плагин. Он не связан с проектом OpenCode и компанией Anomaly, не одобрен и не поддерживается ими.
 
-Плагин Usage для OpenCode: окно **Usage** в OpenCode Desktop и серверный RPC квот подписок Cursor, Grok Bot, Codex, Claude и OpenCode. Лимиты Go и Console запрашиваются отдельно для каждого подключения без смены активного рабочего пространства. Теги выпуска `vX.Y.Z` указывают на коммит с собранным `dist/` (`usage.wasm`).
+Плагин Usage для OpenCode: окно **Usage** в OpenCode Desktop и серверный RPC квот подписок Cursor, Grok Bot, Codex, Claude и OpenCode. Лимиты Go и Console запрашиваются отдельно для каждого подключения без смены активного рабочего пространства. Теги выпуска `vX.Y.Z` указывают на коммит с собранным `dist/` (`usage.wasm` и Rust sidecar для платформы).
 
 **Grok Bot.** При входе через браузер в [плагине Grok Bot](https://github.com/drode1/opencode-grok-bot) карточка показывает лимиты всего аккаунта Grok Build (бывший Cursor), а не только ботов. Токены и стоимость Grok Bot не отдаёт, поэтому карточка считает ответы в чатах OpenCode, включая скопированные из приложения Grok Bot; на вкладке «Сессии» чатов Grok Bot нет. При входе через приложение лимитов нет, только счётчик ответов.
 
@@ -26,6 +26,9 @@
 - `plugins/usage-insights` — нативный плагин OpenCode Desktop.
 - `src/opencode-server.ts` — серверный пакет OpenCode: RPC `my-usage-subscriptions` и `@eremezov/opencode-usage.subscriptions` с методами `quotas` и `applyReset`.
 - `rust/usage.rs` — WASM-свёртка расхода по моделям и провайдерам.
+- `rust/usage-core` — Rust-ядро нормализации квот и свёртки по провайдерам, упакованное как построчный stdio sidecar.
+
+Серверный адаптер оставляет в TypeScript сетевые запросы, извлечение форм внешних ответов провайдеров и регистрацию RPC. Нормализация процентов и денежных лимитов Cursor во время работы выполняется через упакованный Rust sidecar. Существующий WASM-ресурс сохранён для совместимости с текущим контрактом окна Usage.
 
 ## Установка
 
@@ -43,7 +46,7 @@
 
 ```sh
 npm ci
-npm run check        # lint, typecheck, сборка WASM, тесты, version:check
+npm run check        # lint, typecheck, сборка WASM и sidecar, тесты, проверки Rust, version:check
 npm run check:opencode   # манифест и типы плагина OpenCode
 ```
 

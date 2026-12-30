@@ -5,4 +5,6 @@ dist/
 coverage/
 *.tsbuildinfo
 .ai/
+.worktree/
+rust/**/target/
 review-*.md
