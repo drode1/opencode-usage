@@ -55,7 +55,9 @@ try {
 		bytes = Buffer.from(encoded, "base64");
 		check(bytes.toString("base64") === encoded, "invalid Base64");
 	} else {
-		check(lstatSync("dist").isDirectory() && readdirSync("dist").length === 1,
+		const contents = readdirSync("dist").sort();
+		const expected = exporting ? ["sidecar", "usage.wasm"] : [".validated.wasm"];
+		check(lstatSync("dist").isDirectory() && JSON.stringify(contents) === JSON.stringify(expected),
 			"unexpected dist contents");
 		const file = exporting ? "dist/usage.wasm" : staged;
 		const stat = lstatSync(file);
