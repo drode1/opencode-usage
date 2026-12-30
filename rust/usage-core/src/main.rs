@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use std::io::{self, BufRead, Write};
-use usage_core::{DollarRow, RollupRow, dollar_row, percentage, provider_rollup};
+use usage_core::{dollar_row, percentage, provider_rollup, DollarRow, RollupRow};
 
 const PROTOCOL: &str = "v1";
 const MAX_ROWS: usize = 4096;
@@ -133,7 +133,7 @@ fn parse_usize(value: Option<&str>) -> Option<usize> {
 }
 
 fn decode_hex(value: &str) -> Option<String> {
-    if value.len() % 2 != 0 {
+    if !value.len().is_multiple_of(2) {
         return None;
     }
     let bytes = value
