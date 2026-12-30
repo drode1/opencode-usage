@@ -40,7 +40,7 @@ Add the exact release tag to `plugins` in `opencode.json` and restart OpenCode. 
 ]
 ```
 
-OpenCode installs the package from the repository without manual cloning. The package exports `plugins/usage-insights/plugin.toml` as `./gui-experimental`. Allow the plugin on first start and grant `server-write`: OpenCode needs it for RPC calls over POST. Spending a rate limit reset (Codex or Claude) still asks for its own confirmation. The info icon beside **Rate Limit Resets** lists the resets and their dates, and the one on the Grok Bot card explains what it does not report. Press an icon to keep its text open. Each limit shows the date its window ends and the time left until then.
+OpenCode installs the package from the repository without manual cloning. The package exports `plugins/usage-insights/plugin.toml` as `./gui-experimental`. Allow the plugin on first start and grant `server-write`: OpenCode needs it for RPC calls over POST. Spending a rate limit reset (Codex or Claude) still asks for its own confirmation. The info icon beside **Rate Limit Resets** lists the resets and their dates, and the one on the Grok Bot card explains what it does not report. Press an icon to keep its text open. Notes are plain, incomplete data is yellow and errors are red. Each limit shows the date its window ends and the time left until then.
 
 ## Rollback
 

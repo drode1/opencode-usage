@@ -728,6 +728,15 @@ function tooltipLines(node: OpenCodeNode): string[] {
 	return values;
 }
 
+// The icons that open a tooltip, one per kind of note.
+function noteIcons(node: OpenCodeNode): unknown[] {
+	const icons: unknown[] = [];
+	walk(node, (current) => {
+		if (current.type === "iconButton") icons.push(current.props.icon);
+	});
+	return icons;
+}
+
 function firstText(node: OpenCodeNode): string {
 	return textValues(node)[0] ?? "";
 }
@@ -1705,9 +1714,11 @@ it.each(["ru", "en"] as const)(
 		expect(v).toContain("$2.00 · 17");
 		expect(v).not.toMatch(/\$102|0 tokens|0 токен/);
 		pressButton(providers, language === "ru" ? "Сессии" : "Sessions");
-		const s = textValues(await draw()).join(" ");
+		const sessions = await draw();
+		const s = textValues(sessions).join(" ");
 		expect(s).toContain("Current");
-		expect(s).toContain(note);
+		expect(tooltipLines(sessions).join(" ")).toContain(note);
+		expect(noteIcons(sessions)).toEqual(["warning"]);
 		expect(s).not.toContain("private");
 	},
 );
@@ -2072,9 +2083,11 @@ it("не показывает сбросы другого аккаунта пр�
 		],
 	});
 	const found = cards(await draw());
-	expect(textValues(found[0])).toContain(
+	expect(tooltipLines(found[0])).toEqual([
 		"Reset data belongs to another account.",
-	);
+	]);
+	expect(noteIcons(found[0])).toEqual(["warning"]);
+	expect(noteIcons(found[1])).toEqual(["info"]);
 	expect(textValues(found[0])).not.toContain("1 available");
 	expect(textValues(found[0])).not.toContain("Use reset");
 	expect(textValues(found[1])).toContain("26684d 12h · 1 available");
@@ -2631,6 +2644,38 @@ it("показывает сбросы любого провайдера, кот�
 	expect(tips(pressed).open).toEqual([true, false, false]);
 	tips(pressed).toggle();
 	expect(tips(await draw()).open).toEqual([false, false, false]);
+});
+
+it("a tooltip takes the look of its most serious note", () => {
+	const node =
+		(type: string) =>
+		(props: Record<string, unknown> = {}, children: unknown[] = []) =>
+			opencodeNode(type, props, children);
+	const { noteLook, noteList } = views({
+		col: node("col"),
+		text: (value: string, props: Record<string, unknown> = {}) =>
+			opencodeNode("text", props, [], value),
+	}) as {
+		noteLook: (notes: object[]) => object;
+		noteList: (notes: object[]) => OpenCodeNode;
+	};
+	const info = { kind: "info", text: "Info" };
+	const warning = { kind: "warning", text: "Warning" };
+	const error = { kind: "error", text: "Error" };
+	expect(noteLook([info])).toEqual({ icon: "info" });
+	expect(noteLook([info, warning])).toEqual({
+		icon: "warning",
+		color: "status-warning",
+	});
+	expect(noteLook([warning, error, info])).toEqual({
+		icon: "circle-x",
+		color: "status-danger",
+	});
+	expect(noteList([info]).props.fill).toBeUndefined();
+	expect(noteList([warning]).props.fill).toBe("status-warning-bg");
+	const mixed = noteList([warning, error]);
+	expect(mixed.props.fill).toBe("status-danger-bg");
+	expect(textValues(mixed)).toEqual(["Warning", "Error"]);
 });
 
 it("shows the extension as Usage in the manifest and both locales", () => {

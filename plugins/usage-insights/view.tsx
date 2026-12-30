@@ -77,6 +77,70 @@ export function nearestCredit(entries: readonly ResetEntry[], now: number) {
 		)[0];
 }
 
+export type Note = { kind: "info" | "warning" | "error"; text: string };
+
+export const info = (text: string): Note => ({ kind: "info", text });
+
+/** The look of each kind: its own icon, so that color alone does not tell it. */
+const NOTES = {
+	info: { icon: "info" },
+	warning: { icon: "warning", color: "status-warning" },
+	error: { icon: "circle-x", color: "status-danger" },
+} as const;
+
+/** The most serious kind among the notes. */
+function worst(notes: readonly Note[]): Note["kind"] {
+	for (const kind of ["error", "warning"] as const)
+		if (notes.some((note) => note.kind === kind)) return kind;
+	return "info";
+}
+
+export function noteLook(notes: readonly Note[]) {
+	return NOTES[worst(notes)];
+}
+
+/** A tooltip's text. A warning or an error tints the tooltip up to its edges. */
+export function noteList(notes: readonly Note[]) {
+	const kind = worst(notes);
+	const tint =
+		kind === "info"
+			? {}
+			: ({
+					mx: -8,
+					my: -6,
+					px: 8,
+					py: 6,
+					radius: 6,
+					borderWidth: 1,
+					border: NOTES[kind].color,
+					fill: kind === "error" ? "status-danger-bg" : "status-warning-bg",
+				} as const);
+	return (
+		<col gap={4} maxW={336} {...tint}>
+			{notes.map((note) => (
+				<text size={12} wrap>
+					{note.text}
+				</text>
+			))}
+		</col>
+	);
+}
+
+/** A message about the whole panel: no card holds it, so its text stays in view. */
+export function messageLine(kind: "warning" | "error", text: string) {
+	const { icon, color } = NOTES[kind];
+	return (
+		<row align="center" gap={6}>
+			<icon w={16} h={16} color={color} shrink={false}>
+				{icon}
+			</icon>
+			<text minW={0} shrink wrap>
+				{text}
+			</text>
+		</row>
+	);
+}
+
 export function usageRow(label: string, value: string | UiNode) {
 	return (
 		<row w="full" align="center" gap={8}>

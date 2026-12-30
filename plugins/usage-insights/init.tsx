@@ -23,10 +23,15 @@ import {
 	cardRows,
 	compactTokens,
 	firstResetExpiry,
+	info,
 	loadingBar,
 	localizedViews,
+	messageLine,
 	money,
+	type Note,
 	nearestCredit,
+	noteList,
+	noteLook,
 	providerIcon,
 	sparkline,
 	usageCard,
@@ -696,12 +701,35 @@ export default plugin.defineWindow((ctx) => {
 		let pending = false;
 		const failure = (text: string) => {
 			failed = true;
-			line(tr(text));
+			nodes.push(messageLine("error", tr(text)));
 		};
 		const loading = (text: string) => {
 			pending = true;
 			nodes.push(loadingBar(text));
 		};
+		// The tooltip shows on hover; a press, by mouse or key, keeps it open.
+		const notesIcon = (key: string, label: string, notes: Note[]) => (
+			<tooltip
+				key={`notes:${key}`}
+				side="top"
+				align="start"
+				open={openNotes === key}
+			>
+				<iconButton
+					{...noteLook(notes)}
+					size="small"
+					label={[label, ...notes.map((note) => note.text)]
+						.map((text) => text.replace(/\.$/, ""))
+						.join(". ")}
+					pressed={openNotes === key}
+					onPress={view.Handler(() => {
+						openNotes = openNotes === key ? "" : key;
+						changed.Fire();
+					})}
+				/>
+				{noteList(notes)}
+			</tooltip>
+		);
 		const button = (text: string, fn: () => void) => (
 			<button text={text} variant="neutral" onPress={view.Handler(fn)} />
 		);
@@ -723,25 +751,6 @@ export default plugin.defineWindow((ctx) => {
 				))}
 			</row>,
 		);
-		if (tab !== "Providers" && tab !== "Activity")
-			nodes.push(
-				<select
-					key="period"
-					value={period}
-					options={periods.map(({ value, label }) => ({
-						value,
-						label: tr(label),
-					}))}
-					onChange={view.Handler((event) => {
-						const next = periodOf(event.value);
-						if (next) {
-							if (period !== next) cancelHistory();
-							period = next;
-							changed.Fire();
-						}
-					})}
-				/>,
-			);
 		if (tab === "Providers") {
 			const providerCards: UiNode[] = [];
 			const limitsPath = `/api/experimental/usage/limits?location%5Bdirectory%5D=${server.EncodeUri(directory)}`;
@@ -1110,10 +1119,13 @@ export default plugin.defineWindow((ctx) => {
 			}
 			if (subs?.error) {
 				if (!subs.permissionDenied) failed = true;
-				line(
-					tr("Could not load subscription quotas: {{reason}}.", {
-						reason: subs.error,
-					}),
+				nodes.push(
+					messageLine(
+						"error",
+						tr("Could not load subscription quotas: {{reason}}.", {
+							reason: subs.error,
+						}),
+					),
 				);
 			} else if (!subs?.rows) loading(tr("Loading subscription quotas…"));
 			function quotaTitle(account: Account) {
@@ -1161,37 +1173,6 @@ export default plugin.defineWindow((ctx) => {
 					? account.resetSupported
 					: account.providerID === "openai";
 			}
-			// The tooltip shows on hover; a press, by mouse or key, keeps it open.
-			function notesIcon(key: string, label: string, notes: string[]) {
-				return (
-					<tooltip
-						key={`notes:${key}`}
-						side="top"
-						align="start"
-						open={openNotes === key}
-					>
-						<iconButton
-							icon="info"
-							size="small"
-							label={[label, ...notes]
-								.map((s) => s.replace(/\.$/, ""))
-								.join(". ")}
-							pressed={openNotes === key}
-							onPress={view.Handler(() => {
-								openNotes = openNotes === key ? "" : key;
-								changed.Fire();
-							})}
-						/>
-						<col gap={4} maxW={320}>
-							{notes.map((note) => (
-								<text size={12} wrap>
-									{note}
-								</text>
-							))}
-						</col>
-					</tooltip>
-				);
-			}
 			function accountRows(account: Account): UiNode[] {
 				if (account.providerID === GROK) return replyRows();
 				const rows =
@@ -1209,35 +1190,56 @@ export default plugin.defineWindow((ctx) => {
 				// Provider cards do not repeat it as a visible notice.
 				if (!supportsResets(account) && !account.resetCredits) return rows;
 				const bound = boundCredits(account);
-				if (bound.mismatch) {
-					rows.push(
-						<text size={12} color="text-weak">
-							{tr("Reset data belongs to another account.")}
-						</text>,
-					);
-					return rows;
-				}
-				const credits = bound.credits;
-				if (!credits) {
-					rows.push(
-						usageRow(
-							tr("Rate Limit Resets"),
-							tr("Reset availability unknown."),
-						),
-					);
-					return rows;
-				}
-				if (credits.outdatedClient) {
-					rows.push(
-						usageRow(
-							tr("Rate Limit Resets"),
-							tr("Reset availability unknown."),
-						),
-						<text size={12} color="text-weak">
-							{tr(
-								"Claude no longer accepts this client version. Update the plugin.",
+				const resetsRow = (
+					notes: Note[],
+					summary: string | UiNode,
+					action?: Child,
+				) =>
+					!notes.length && !action ? (
+						usageRow(tr("Rate Limit Resets"), summary)
+					) : (
+						<row w="full" align="center" justify="end" gap={8} wrap>
+							<row grow={1} minW={150} align="center" gap={4}>
+								<text size={13.2} weight="semibold" minW={0} shrink wrap>
+									{tr("Rate Limit Resets")}
+								</text>
+								{notes.length > 0 &&
+									notesIcon(
+										`resets:${account.providerID}:${account.connectionId ?? account.account}`,
+										tr("Rate Limit Resets"),
+										notes,
+									)}
+							</row>
+							{typeof summary === "string" ? (
+								<text size={13.2} mono minW={0} shrink wrap>
+									{summary}
+								</text>
+							) : (
+								summary
 							)}
-						</text>,
+							{action}
+						</row>
+					);
+				const credits = bound.credits;
+				if (!credits || credits.outdatedClient) {
+					const notes: Note[] = [];
+					if (bound.mismatch)
+						notes.push({
+							kind: "warning",
+							text: tr("Reset data belongs to another account."),
+						});
+					else if (credits)
+						notes.push({
+							kind: "error",
+							text: tr(
+								"Claude no longer accepts this client version. Update the plugin.",
+							),
+						});
+					rows.push(
+						resetsRow(
+							notes,
+							notes.length ? "—" : tr("Reset availability unknown."),
+						),
 					);
 					return rows;
 				}
@@ -1315,29 +1317,12 @@ export default plugin.defineWindow((ctx) => {
 					notes.push(tr("A reset can be used once a limit is reached."));
 				if (credits.availableCount > credits.entries.length)
 					notes.push(tr("Individual details are unavailable for some resets."));
-				const summary = resetSummary(credits);
 				rows.push(
-					<row w="full" align="center" justify="end" gap={8} wrap>
-						<row grow={1} minW={150} align="center" gap={4}>
-							<text size={13.2} weight="semibold" minW={0} shrink wrap>
-								{tr("Rate Limit Resets")}
-							</text>
-							{notes.length > 0 &&
-								notesIcon(
-									`resets:${account.providerID}:${account.connectionId ?? account.account}`,
-									tr("Rate Limit Resets"),
-									notes,
-								)}
-						</row>
-						{typeof summary === "string" ? (
-							<text size={13.2} mono minW={0} shrink wrap>
-								{summary}
-							</text>
-						) : (
-							summary
-						)}
-						{!!usable && !subs?.stale && useReset(usable)}
-					</row>,
+					resetsRow(
+						notes.map(info),
+						resetSummary(credits),
+						!!usable && !subs?.stale && useReset(usable),
+					),
 				);
 				return rows;
 			}
@@ -1374,8 +1359,8 @@ export default plugin.defineWindow((ctx) => {
 									`card:${GROK}:${account.connectionId ?? account.account}`,
 									"Grok Bot",
 									[
-										tr("Grok Bot reports no tokens or cost."),
-										tr("Limits are for the whole Grok Build account."),
+										info(tr("Grok Bot reports no tokens or cost.")),
+										info(tr("Limits are for the whole Grok Build account.")),
 									],
 								),
 						),
@@ -1385,22 +1370,31 @@ export default plugin.defineWindow((ctx) => {
 			// Only split it out where we display individual subscriptions.
 			for (const [providerID, [account]] of accountsByProvider) {
 				const id = JSON.stringify([providerID, ""]);
+				const title = account
+					? `${quotaTitle(account)} · ${tr("Unattributed")}`
+					: "";
 				if (account && attributed?.month.has(id))
 					providerCards.push(
 						usageCard(
-							`${quotaTitle(account)} · ${tr("Unattributed")}`,
+							title,
 							providerIcon(providerID),
 							[],
 							[
 								...usageRows([id], attributed.days, attributed.month),
-								...(attributed.status
-									? [
-											<text size={12} color="text-weak">
-												{tr(attributed.status)}
-											</text>,
-										]
+								...(attributed.status &&
+								attributed.status !== PARTIAL &&
+								attributed.status !== UNAVAILABLE
+									? [weakText(attributed.status)]
 									: []),
 							],
+							(attributed.status === PARTIAL ||
+								attributed.status === UNAVAILABLE) &&
+								notesIcon(`unattributed:${providerID}`, title, [
+									{
+										kind: attributed.status === PARTIAL ? "warning" : "error",
+										text: tr(attributed.status),
+									},
+								]),
 						),
 					);
 			}
@@ -1451,7 +1445,7 @@ export default plugin.defineWindow((ctx) => {
 							],
 							provider.id === GROK &&
 								notesIcon(`card:${GROK}`, provider.name, [
-									tr("Grok Bot reports no tokens or cost."),
+									info(tr("Grok Bot reports no tokens or cost.")),
 								]),
 						),
 					);
@@ -1487,6 +1481,30 @@ export default plugin.defineWindow((ctx) => {
 				owner && directory && project && session
 					? history(owner, directory, session, from)
 					: null;
+			nodes.push(
+				<row align="center" gap={4}>
+					<select
+						key="period"
+						value={period}
+						options={periods.map(({ value, label }) => ({
+							value,
+							label: tr(label),
+						}))}
+						onChange={view.Handler((event) => {
+							const next = periodOf(event.value);
+							if (next) {
+								if (period !== next) cancelHistory();
+								period = next;
+								changed.Fire();
+							}
+						})}
+					/>
+					{projectScan?.status === PARTIAL &&
+						notesIcon("sessions", tr("Sessions"), [
+							{ kind: "warning", text: tr(PARTIAL) },
+						])}
+				</row>,
+			);
 			if (!projectScan || !session || !project)
 				line(tr("Project session usage unavailable."));
 			else {
@@ -1494,9 +1512,10 @@ export default plugin.defineWindow((ctx) => {
 				if (scan.retryAt && !scan.legacy) failed = true;
 				if (scan.stale) updating = true;
 				if (scan.outdated) outdated = true;
-				if (scan.status === UNAVAILABLE || scan.status === PARTIAL)
-					line(tr(scan.status));
-				else if (scan.status) loading(tr(scan.status));
+				if (scan.status === UNAVAILABLE)
+					nodes.push(messageLine("error", tr(UNAVAILABLE)));
+				else if (scan.status && scan.status !== PARTIAL)
+					loading(tr(scan.status));
 				if (scan.legacy) {
 					// Session.usage is the last step, not a session total. Desktop's
 					// cost includes descendants and is independent of the period.
@@ -1701,7 +1720,10 @@ export default plugin.defineWindow((ctx) => {
 					width,
 				),
 			);
-			if (!complete) line(tr("Complete project history unavailable."));
+			if (!complete)
+				nodes.push(
+					messageLine("warning", tr("Complete project history unavailable.")),
+				);
 			const activity = complete ? rows : null;
 			nodes.push(
 				view.Memo(
@@ -1735,11 +1757,12 @@ export default plugin.defineWindow((ctx) => {
 			nodes.splice(
 				1,
 				0,
-				outdated ? (
-					<text>{tr("Could not update. Showing earlier data.")}</text>
-				) : (
-					loadingBar(tr("Showing earlier data. Updating…"))
-				),
+				outdated
+					? messageLine(
+							"warning",
+							tr("Could not update. Showing earlier data."),
+						)
+					: loadingBar(tr("Showing earlier data. Updating…")),
 			);
 		if (
 			failed &&
