@@ -9,6 +9,14 @@
 
 A usage plugin for OpenCode: the **Usage** window in OpenCode Desktop and a server RPC with subscription quotas for Cursor, Grok Bot, Codex, Claude and OpenCode. Go and Console limits are read per connection without changing the active workspace. Release tags `vX.Y.Z` point to a commit with the built `dist/usage.wasm`. The server uses the packaged Rust sidecar when a binary for the current platform is present and falls back to the built-in TypeScript implementation otherwise.
 
+## Requirements
+
+- **Usage window:** OpenCode Desktop 2.6.7 or newer (GUI contract 1.23).
+- **Quotas on the server:** OpenCode 2.x. Nothing else to install: without a Rust sidecar for the platform the bundled TypeScript does the same work.
+- **Development:** Node.js 26, npm and the Rust toolchain from `rust-toolchain.toml` with `wasm32-unknown-unknown`.
+
+## How it counts
+
 **Grok Bot.** With the browser sign-in of the [Grok Bot plugin](https://github.com/drode1/opencode-grok-bot), its card shows the limits of the whole Grok Build (formerly Cursor) account, not of bots alone. Grok Bot reports no tokens or cost, so the card counts replies in OpenCode chats, including those copied from the Grok Bot app; Grok Bot chats do not appear on the Sessions tab. The desktop app login gives no limits, only reply counts.
 
 **CpeopleTeam AI.** The card shows token and cost usage from OpenCode sessions. The service does not expose a user quota or reset timestamp through its Agent API, so the card marks those values as unavailable.
@@ -23,7 +31,7 @@ For an optional estimate, place `usage-estimate.json` beside `opencode.db` with 
 
 ## Contents
 
-- `plugins/usage-insights`: native OpenCode Desktop plugin, needs OpenCode Desktop 2.6.7 or newer (GUI contract 1.23).
+- `plugins/usage-insights`: the Usage window, a native OpenCode Desktop plugin.
 - `src/opencode-server.ts`: OpenCode server package with the RPC `my-usage-subscriptions` and `@eremezov/opencode-usage.subscriptions` (methods `quotas` and `applyReset`).
 - `rust/usage.rs`: WASM aggregation of usage by model and provider.
 - `rust/usage-core`: Rust quota-normalization and provider-rollup core, packaged as a line-oriented stdio sidecar.
@@ -32,7 +40,7 @@ The server adapter keeps network access, provider response-shape extraction and 
 
 ## Install
 
-Add the exact release tag to `plugins` in `opencode.json` and restart OpenCode. Use the SSH address of the Forgejo repository. The tag fixes the installed version:
+Add the exact release tag to `plugins` in `opencode.json` and restart OpenCode. Use the SSH address of the repository. The tag fixes the installed version:
 
 ```json
 "plugins": [
@@ -40,11 +48,19 @@ Add the exact release tag to `plugins` in `opencode.json` and restart OpenCode. 
 ]
 ```
 
-OpenCode installs the package from the repository without manual cloning. The package exports `plugins/usage-insights/plugin.toml` as `./gui-experimental`. Allow the plugin on first start and grant `server-write`: OpenCode needs it for RPC calls over POST. Spending a rate limit reset (Codex or Claude) still asks for its own confirmation. The info icon beside **Rate Limit Resets** lists the resets and their dates, and the one on the Grok Bot card explains what it does not report. Press an icon to keep its text open. Notes are plain, incomplete data is yellow and errors are red. Each limit shows the date its window ends and the time left until then.
+OpenCode installs the package from the repository without manual cloning. The package exports `plugins/usage-insights/plugin.toml` as `./gui-experimental`. Allow the plugin on first start and grant `server-write`: OpenCode needs it for RPC calls over POST.
+
+## The window
+
+- **Providers:** a card for each connection with its limits, cost, tokens and a two-week trend. Each limit shows the date its window ends and the time left until then.
+- **Sessions:** tokens, cache and cost of each session for the chosen period.
+- **Activity:** the days of the past year when models worked.
+- **Icons with a tooltip:** an explanation is a plain info icon, incomplete data is a yellow triangle, an error is a red cross. Hover over an icon to read its text, or press it to keep the text open. The icon beside **Rate Limit Resets** lists the resets and their dates, and the one on the Grok Bot card says what Grok Bot does not report.
+- **Use reset:** spending a rate limit reset (Codex or Claude) asks for its own confirmation.
 
 ## Rollback
 
-Set the `opencode.json` plugin ref to an earlier release tag, for example `#v1.0.5`, and restart OpenCode. OpenCode loads that version from the same git+ssh repository. Keep the versioned ref in `opencode.json`; do not delete the plugin folder manually.
+Set the `opencode.json` plugin ref to an earlier release tag, for example `#v1.0.7`, and restart OpenCode. OpenCode loads that version from the same git+ssh repository. Keep the versioned ref in `opencode.json`; do not delete the plugin folder manually.
 
 ## Development
 
@@ -54,13 +70,16 @@ npm run check        # lint, typecheck, WASM and sidecar builds, tests, Rust che
 npm run check:opencode   # OpenCode plugin manifest and types
 ```
 
-The Rust build needs the toolchain pinned in `rust-toolchain.toml` with `wasm32-unknown-unknown`.
-
 ## License
 
 MIT, see [LICENSE](LICENSE).
 
 ## Screenshots
 
-![Providers: limits and usage for four connections](docs/screenshots/providers.png)
+![Providers: limits and usage for five connections](docs/screenshots/providers.png)
+
+![Tooltips: the red one is open over an error, the info and warning icons are beside the other cards](docs/screenshots/notes.png)
+
 ![Sessions: tokens, cache and cost for five sessions over the past seven days](docs/screenshots/sessions.png)
+
+![Activity: a calendar of the past year](docs/screenshots/activity.png)
