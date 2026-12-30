@@ -36,7 +36,7 @@
 
 ```json
 "plugins": [
-  "git+ssh://git@git.eremezov.ru/e.remezov/opencode-usage.git#vX.Y.Z"
+  "git+ssh://git@github.com/drode1/opencode-usage.git#vX.Y.Z"
 ]
 ```
 
