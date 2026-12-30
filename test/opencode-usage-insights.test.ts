@@ -224,6 +224,8 @@ it("зарегистрированная панель читает истори�
 		},
 		row() {},
 		col() {},
+		tooltip() {},
+		iconButton() {},
 		divider() {},
 		button(props: { text: string; onPress: () => void }) {
 			buttons.set(props.text, props.onPress);
@@ -717,6 +719,15 @@ function textValues(node: OpenCodeNode): string[] {
 	return values;
 }
 
+// What the info icon beside "Rate Limit Resets" shows.
+function tooltipLines(node: OpenCodeNode): string[] {
+	const values: string[] = [];
+	walk(node, (current) => {
+		if (current.type === "tooltip") values.push(...textValues(current));
+	});
+	return values;
+}
+
 function firstText(node: OpenCodeNode): string {
 	return textValues(node)[0] ?? "";
 }
@@ -1038,6 +1049,7 @@ function createOpenCodeProviders(options: {
 	confirm?: boolean;
 	resetCalls?: unknown[];
 	dialogs?: string[];
+	confirmBodies?: string[];
 	requests?: string[];
 	historyCalls?: HistoryInput[];
 	owners?: string[];
@@ -1078,6 +1090,12 @@ function createOpenCodeProviders(options: {
 		},
 		button(props: Record<string, unknown>) {
 			return opencodeNode("button", props);
+		},
+		iconButton(props: Record<string, unknown>) {
+			return opencodeNode("iconButton", props);
+		},
+		tooltip(props: Record<string, unknown>, children: unknown[] = []) {
+			return opencodeNode("tooltip", props, children);
 		},
 		select(props: Record<string, unknown>) {
 			return opencodeNode("select", props);
@@ -1249,8 +1267,9 @@ function createOpenCodeProviders(options: {
 			UtcOffset: () => options.offset ?? 0,
 		},
 		Dialog: {
-			ConfirmAsync: async (dialog: { title: string }) => {
+			ConfirmAsync: async (dialog: { title: string; body: string }) => {
 				options.dialogs?.push(dialog.title);
+				options.confirmBodies?.push(dialog.body);
 				return options.confirm ?? false;
 			},
 			AlertAsync: async (dialog: { title: string }) => {
@@ -2483,11 +2502,13 @@ it("показывает сбросы любого провайдера, кот�
 	const now = Date.UTC(2026, 11, 10, 12);
 	const resetCalls: unknown[] = [];
 	const dialogs: string[] = [];
+	const confirmBodies: string[] = [];
 	const { draw } = createOpenCodeProviders({
 		now,
 		confirm: true,
 		resetCalls,
 		dialogs,
+		confirmBodies,
 		quotas: [
 			{
 				providerID: "anthropic",
@@ -2549,13 +2570,14 @@ it("показывает сбросы любого провайдера, кот�
 	});
 	const tree = await draw();
 	const found = cards(tree);
-	const [claude, waiting, cooldown, cursor] = found.map(textValues);
+	const [claude, waiting, , cursor] = found.map(textValues);
 	expect(claude).toContain("26684d 12h · 2 available");
 	expect(claude).toContain("Use reset");
-	expect(claude.some((v) => v.startsWith("Fable limit reset · Expires"))).toBe(
-		true,
-	);
-	expect(claude).not.toContain(
+	const notes = found.map(tooltipLines);
+	expect(
+		notes[0].some((v) => v.startsWith("Fable limit reset · Expires")),
+	).toBe(true);
+	expect(notes[0]).not.toContain(
 		"Individual details are unavailable for some resets.",
 	);
 	expect(
@@ -2566,9 +2588,9 @@ it("показывает сбросы любого провайдера, кот�
 		),
 	).toBe(true);
 	expect(waiting).not.toContain("Use reset");
-	expect(waiting).toContain("A reset can be used once a limit is reached.");
+	expect(notes[1]).toContain("A reset can be used once a limit is reached.");
 	expect(waiting.some((v) => v.endsWith(" · in 3d"))).toBe(true);
-	expect(cooldown).toContain(
+	expect(notes[2]).toContain(
 		`Next reset available: D${Date.UTC(2026, 11, 11)} 00:00`,
 	);
 	expect(cursor).not.toContain("Rate Limit Resets");
@@ -2587,6 +2609,26 @@ it("показывает сбросы любого провайдера, кот�
 		},
 	]);
 	expect(dialogs).toEqual(["Apply Anthropic reset?", "Anthropic reset"]);
+	// The dialog names the reset it spends: the card shows it only in the tooltip.
+	expect(confirmBodies[0]).toMatch(
+		/^Spend the nearest reset for .+\?\nFable limit reset · Expires D/,
+	);
+
+	const tips = (node: OpenCodeNode) => {
+		const open: unknown[] = [];
+		let toggle: unknown;
+		walk(node, (n) => {
+			if (n.type === "tooltip") open.push(n.props.open);
+			if (n.type === "iconButton") toggle ??= n.props.onPress;
+		});
+		return { open, toggle: toggle as () => void };
+	};
+	expect(tips(tree).open).toEqual([false, false, false]);
+	tips(tree).toggle();
+	const pressed = await draw();
+	expect(tips(pressed).open).toEqual([true, false, false]);
+	tips(pressed).toggle();
+	expect(tips(await draw()).open).toEqual([false, false, false]);
 });
 
 it("shows the extension as Usage in the manifest and both locales", () => {

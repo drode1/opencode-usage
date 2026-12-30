@@ -326,6 +326,7 @@ export default plugin.defineWindow((ctx) => {
 	let subscriptions: Subscriptions | undefined;
 	let accountKey = "";
 	let resetPending = false;
+	let openNotes = "";
 	let resetTimer: number | undefined;
 	function armResetCountdown(needed: boolean) {
 		if (resetTimer) {
@@ -715,6 +716,7 @@ export default plugin.defineWindow((ctx) => {
 						onPress={view.Handler(() => {
 							if (tab !== name) cancelHistory();
 							selected[key] = name;
+							openNotes = "";
 							changed.Fire();
 						})}
 					/>
@@ -1160,6 +1162,35 @@ export default plugin.defineWindow((ctx) => {
 					? account.resetSupported
 					: account.providerID === "openai";
 			}
+			// The tooltip shows on hover; a press, by mouse or key, keeps it open.
+			function resetNotes(key: string, notes: string[]) {
+				return (
+					<tooltip
+						key={`resets:${key}`}
+						side="top"
+						align="start"
+						open={openNotes === key}
+					>
+						<iconButton
+							icon="info"
+							size="small"
+							label={`${tr("Rate Limit Resets")}. ${notes.join(". ")}`}
+							pressed={openNotes === key}
+							onPress={view.Handler(() => {
+								openNotes = openNotes === key ? "" : key;
+								changed.Fire();
+							})}
+						/>
+						<col gap={4} maxW={320}>
+							{notes.map((note) => (
+								<text size={12} wrap>
+									{note}
+								</text>
+							))}
+						</col>
+					</tooltip>
+				);
+			}
 			function accountRows(account: Account): UiNode[] {
 				if (account.providerID === GROK)
 					return [
@@ -1213,8 +1244,17 @@ export default plugin.defineWindow((ctx) => {
 					);
 					return rows;
 				}
-				rows.push(usageRow(tr("Rate Limit Resets"), resetSummary(credits)));
 				const usable = nearestCredit(credits.entries, now);
+				const describe = (credit: ResetEntry) => {
+					const expiry = credit.expiresAt
+						? tr("Expires {{date}}", {
+								date: localTimestamp(credit.expiresAt),
+							})
+						: tr("Expiry date unavailable");
+					return typeof credit.title === "string" && credit.title
+						? `${credit.title} · ${expiry}`
+						: expiry;
+				};
 				const useReset = (credit: ResetEntry) =>
 					button(tr("Use reset"), async () => {
 						if (resetPending) return;
@@ -1226,9 +1266,9 @@ export default plugin.defineWindow((ctx) => {
 									title: tr("Apply {{provider}} reset?", {
 										provider: quotaTitle(account),
 									}),
-									body: tr("Spend the nearest reset for {{account}}?", {
+									body: `${tr("Spend the nearest reset for {{account}}?", {
 										account: account.account,
-									}),
+									})}\n${describe(credit)}`,
 									confirmLabel: tr("Confirm"),
 									cancelLabel: tr("Cancel"),
 								}))
@@ -1266,53 +1306,41 @@ export default plugin.defineWindow((ctx) => {
 							refresh();
 						}
 					});
-				for (const credit of credits.entries) {
-					const expiry = credit.expiresAt
-						? tr("Expires {{date}}", {
-								date: localTimestamp(credit.expiresAt),
-							})
-						: tr("Expiry date unavailable");
-					const what =
-						typeof credit.title === "string" && credit.title
-							? `${credit.title} · ${expiry}`
-							: expiry;
-					// The button stands on the row of the reset that it spends.
-					rows.push(
-						credit === usable && !subs?.stale ? (
-							<row w="full" gap={8} py={2} align="center">
-								<text size={12} color="text-weak" grow={1} minW={0} shrink wrap>
-									{what}
-								</text>
-								{useReset(credit)}
-							</row>
-						) : (
-							<text size={12} color="text-weak" py={2}>
-								{what}
-							</text>
-						),
-					);
-				}
+				const notes = credits.entries.map(describe);
 				const availableAt = credits.availableAt ?? 0;
 				if (!usable && availableAt > now)
-					rows.push(
-						<text size={12} color="text-weak">
-							{tr("Next reset available: {{date}}", {
-								date: localTimestamp(availableAt),
-							})}
-						</text>,
+					notes.push(
+						tr("Next reset available: {{date}}", {
+							date: localTimestamp(availableAt),
+						}),
 					);
 				else if (!usable && credits.availableCount && credits.requiresLimit)
-					rows.push(
-						<text size={12} color="text-weak">
-							{tr("A reset can be used once a limit is reached.")}
-						</text>,
-					);
+					notes.push(tr("A reset can be used once a limit is reached."));
 				if (credits.availableCount > credits.entries.length)
-					rows.push(
-						<text size={12} color="text-weak">
-							{tr("Individual details are unavailable for some resets.")}
-						</text>,
-					);
+					notes.push(tr("Individual details are unavailable for some resets."));
+				const summary = resetSummary(credits);
+				rows.push(
+					<row w="full" align="center" justify="end" gap={8} wrap>
+						<row grow={1} minW={150} align="center" gap={4}>
+							<text size={13.2} weight="semibold" minW={0} shrink wrap>
+								{tr("Rate Limit Resets")}
+							</text>
+							{notes.length > 0 &&
+								resetNotes(
+									`${account.providerID}:${account.connectionId ?? account.account}`,
+									notes,
+								)}
+						</row>
+						{typeof summary === "string" ? (
+							<text size={13.2} mono minW={0} shrink wrap>
+								{summary}
+							</text>
+						) : (
+							summary
+						)}
+						{!!usable && !subs?.stale && useReset(usable)}
+					</row>,
+				);
 				return rows;
 			}
 			const accountsByProvider = new Map<string, Account[]>();
