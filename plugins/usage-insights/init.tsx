@@ -876,7 +876,6 @@ export default plugin.defineWindow((ctx) => {
 						trend.every(Boolean) ? sparkline(trend.map(steps)) : "—",
 					),
 					usageRow(tr("Last 30 Days"), replies(month)),
-					weakText("Grok Bot reports no tokens or cost."),
 				];
 			}
 			function credentialStats(
@@ -1163,10 +1162,10 @@ export default plugin.defineWindow((ctx) => {
 					: account.providerID === "openai";
 			}
 			// The tooltip shows on hover; a press, by mouse or key, keeps it open.
-			function resetNotes(key: string, notes: string[]) {
+			function notesIcon(key: string, label: string, notes: string[]) {
 				return (
 					<tooltip
-						key={`resets:${key}`}
+						key={`notes:${key}`}
 						side="top"
 						align="start"
 						open={openNotes === key}
@@ -1174,7 +1173,9 @@ export default plugin.defineWindow((ctx) => {
 						<iconButton
 							icon="info"
 							size="small"
-							label={`${tr("Rate Limit Resets")}. ${notes.join(". ")}`}
+							label={[label, ...notes]
+								.map((s) => s.replace(/\.$/, ""))
+								.join(". ")}
 							pressed={openNotes === key}
 							onPress={view.Handler(() => {
 								openNotes = openNotes === key ? "" : key;
@@ -1192,11 +1193,7 @@ export default plugin.defineWindow((ctx) => {
 				);
 			}
 			function accountRows(account: Account): UiNode[] {
-				if (account.providerID === GROK)
-					return [
-						...replyRows(),
-						weakText("Limits are for the whole Grok Build account."),
-					];
+				if (account.providerID === GROK) return replyRows();
 				const rows =
 					account.connectionId &&
 					attributed &&
@@ -1326,8 +1323,9 @@ export default plugin.defineWindow((ctx) => {
 								{tr("Rate Limit Resets")}
 							</text>
 							{notes.length > 0 &&
-								resetNotes(
-									`${account.providerID}:${account.connectionId ?? account.account}`,
+								notesIcon(
+									`resets:${account.providerID}:${account.connectionId ?? account.account}`,
+									tr("Rate Limit Resets"),
 									notes,
 								)}
 						</row>
@@ -1371,6 +1369,15 @@ export default plugin.defineWindow((ctx) => {
 								),
 							),
 							accountRows(account),
+							account.providerID === GROK &&
+								notesIcon(
+									`card:${GROK}:${account.connectionId ?? account.account}`,
+									"Grok Bot",
+									[
+										tr("Grok Bot reports no tokens or cost."),
+										tr("Limits are for the whole Grok Build account."),
+									],
+								),
 						),
 					);
 			}
@@ -1442,6 +1449,10 @@ export default plugin.defineWindow((ctx) => {
 									? replyRows()
 									: usageRows([provider.id])),
 							],
+							provider.id === GROK &&
+								notesIcon(`card:${GROK}`, provider.name, [
+									tr("Grok Bot reports no tokens or cost."),
+								]),
 						),
 					);
 			} else if (

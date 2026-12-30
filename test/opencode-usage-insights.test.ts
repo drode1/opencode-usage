@@ -67,7 +67,7 @@ it("переносит содержимое карточек и показыва
 	const bar = quotaBar("Monthly limit", 100, "Dec 23, 2026 14:00");
 	const row = usageRow("Last 30 days", "$371.6802 · 102M tokens");
 	const card = usageCard(title, "icon", [bar], [row]);
-	const heading = card.children[0].children[1];
+	const heading = card.children[0].children[1].children[0];
 	expect(heading.text).toBe(title);
 	for (const text of [heading, ...bar.children[0].children, ...row.children])
 		expect(text.props).toMatchObject({ wrap: true, minW: 0, shrink: true });
@@ -820,8 +820,10 @@ it("shows Grok Bot account limits with reply counts instead of tokens", async ()
 	expect(bars(card)).toEqual(["Cursor Models · $8.00 / $20.00 · 40% used"]);
 	const values = textValues(card);
 	expect(values).toContain("Replies: 7");
-	expect(values).toContain("Grok Bot reports no tokens or cost.");
-	expect(values).toContain("Limits are for the whole Grok Build account.");
+	expect(tooltipLines(card)).toEqual([
+		"Grok Bot reports no tokens or cost.",
+		"Limits are for the whole Grok Build account.",
+	]);
 	expect(values).not.toContain("Quota not available");
 	expect(values.some((value) => value.includes("tokens ·"))).toBe(false);
 	expect(historyCalls).toEqual([]);

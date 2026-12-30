@@ -127,6 +127,7 @@ export function usageCard(
 	icon: string,
 	bars: Child[],
 	rows: Child[],
+	notes?: Child,
 ) {
 	return (
 		<col
@@ -147,17 +148,19 @@ export function usageCard(
 					{icon}
 				</icon>
 				{typeof title === "string" ? (
-					<text
-						role="heading"
-						size={15}
-						weight="semibold"
-						grow={1}
-						minW={0}
-						shrink
-						wrap
-					>
-						{title}
-					</text>
+					<row grow={1} minW={0} align="center" gap={4}>
+						<text
+							role="heading"
+							size={15}
+							weight="semibold"
+							minW={0}
+							shrink
+							wrap
+						>
+							{title}
+						</text>
+						{notes}
+					</row>
 				) : (
 					title
 				)}
