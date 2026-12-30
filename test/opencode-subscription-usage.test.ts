@@ -2,11 +2,134 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	applyReset,
 	loadSubscriptionQuotas,
+	parseClaudeQuotas,
 	parseClaudeSavedResets,
 	parseClaudeSessionReset,
 	parseCodexQuotas,
 	parseCursorQuotas,
 } from "../src/opencode-subscription-usage.js";
+
+it("reads Claude quota limits when legacy windows are absent", () => {
+	expect(
+		parseClaudeQuotas({
+			limits: [
+				{ kind: "session", percent: 12.5, resets_at: "2026-12-01T05:00:00Z" },
+				{
+					kind: "weekly_scoped",
+					percent: 40,
+					resets_at: "2026-12-05T00:00:00Z",
+					scope: { model: { display_name: "Sonnet" } },
+				},
+			],
+		}),
+	).toMatchObject([
+		{ label: "5-hour limit", usedPercent: 12.5, remaining: 87.5 },
+		{ label: "Weekly Sonnet limit", usedPercent: 40, remaining: 60 },
+	]);
+});
+
+describe("Claude quota limits end to end", () => {
+	const probeUrl =
+		"https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1";
+	const usageUrl = "https://api.anthropic.com/api/oauth/usage";
+	const integration = {
+		list: async () => ({
+			data: [
+				{
+					id: "anthropic",
+					connections: [
+						{
+							id: "claude",
+							label: "example",
+							type: "credential",
+							method: "oauth",
+						},
+					],
+				},
+			],
+		}),
+		connection: {
+			resolve: async () => ({
+				type: "oauth",
+				access: "claude-token",
+				expires: Date.now() + 60_000,
+			}),
+		},
+	} as unknown as Parameters<typeof loadSubscriptionQuotas>[0];
+	const load = async (bodies: Record<string, unknown>) => {
+		const fetcher = vi
+			.spyOn(globalThis, "fetch")
+			.mockImplementation(async (url) =>
+				Response.json(bodies[String(url)] ?? {}),
+			);
+		const [quota] = await loadSubscriptionQuotas(
+			integration,
+			new AbortController().signal,
+		);
+		return {
+			rows: quota.rows.map((row) => [row.label, row.window, row.usedPercent]),
+			urls: fetcher.mock.calls.map(([url]) => String(url)),
+		};
+	};
+	const limit = (kind: string, percent: number, model?: string) => ({
+		kind,
+		percent,
+		resets_at: null,
+		scope: model ? { model: { display_name: model } } : null,
+	});
+
+	it("adds model limits to legacy windows without duplicates or unknown kinds", async () => {
+		const { rows } = await load({
+			[probeUrl]: {
+				five_hour: { utilization: 10 },
+				seven_day: { utilization: 20 },
+				seven_day_opus: null,
+				seven_day_sonnet: { utilization: 30 },
+				limits: [
+					limit("session", 11),
+					limit("weekly_all", 21),
+					limit("weekly_scoped", 31, "Sonnet"),
+					limit("weekly_scoped", 40, "Fable"),
+					limit("weekly_scoped", 50),
+					limit("monthly_extra", 60),
+					limit("monthly_extra", 70, "Haiku"),
+				],
+			},
+		});
+		expect(rows).toEqual([
+			["5-hour limit", "5h", 10],
+			["Weekly limit", "7d", 20],
+			["Weekly Sonnet limit", "7d", 30],
+			["Weekly Fable limit", "7d", 40],
+		]);
+	});
+
+	it("reads a body that lists only limits without a second usage request", async () => {
+		const { rows, urls } = await load({
+			[probeUrl]: {
+				limits: [limit("session", 12), limit("weekly_all", 22)],
+			},
+		});
+		expect(rows).toEqual([
+			["5-hour limit", "5h", 12],
+			["Weekly limit", "7d", 22],
+		]);
+		expect(urls).not.toContain(usageUrl);
+	});
+
+	it.each([
+		["empty", []],
+		["unknown", [{ kind: "monthly_extra", percent: 1 }]],
+		["malformed", [null, { kind: "session" }]],
+	])("falls back when the probe limits are %s", async (_name, limits) => {
+		const { rows, urls } = await load({
+			[probeUrl]: { limits },
+			[usageUrl]: { five_hour: { utilization: 13 } },
+		});
+		expect(rows).toEqual([["5-hour limit", "5h", 13]]);
+		expect(urls).toContain(usageUrl);
+	});
+});
 
 afterEach(() => vi.restoreAllMocks());
 

@@ -263,10 +263,10 @@ export function parseCodexQuotas(value: unknown, now: number): QuotaRow[] {
 	];
 }
 
-/** Parses `GET /api/oauth/usage`; `utilization` is a percentage and `resets_at` an ISO date. */
+/** Parses `GET /api/oauth/usage`; utilization is a percentage and resets_at an ISO date. */
 export function parseClaudeQuotas(value: unknown): QuotaRow[] {
 	const payload = record(value);
-	return CLAUDE_WINDOWS.flatMap(([key, window, label]) => {
+	const legacy = CLAUDE_WINDOWS.flatMap(([key, window, label]) => {
 		const bucket = record(payload[key]);
 		return percentage(
 			label,
@@ -275,6 +275,30 @@ export function parseClaudeQuotas(value: unknown): QuotaRow[] {
 			timestamp(bucket.resets_at),
 		);
 	});
+	const rows = [...legacy];
+	for (const entry of Array.isArray(payload.limits) ? payload.limits : []) {
+		const limit = record(entry);
+		const model = record(record(limit.scope).model).display_name;
+		const label =
+			limit.kind === "session"
+				? "5-hour limit"
+				: limit.kind === "weekly_all"
+					? "Weekly limit"
+					: limit.kind === "weekly_scoped" && typeof model === "string" && model
+						? `Weekly ${model} limit`
+						: undefined;
+		// A legacy window already covers its `limits` twin.
+		if (!label || rows.some((row) => row.label === label)) continue;
+		rows.push(
+			...percentage(
+				label,
+				limit.kind === "session" ? "5h" : "7d",
+				limit.percent,
+				timestamp(limit.resets_at),
+			),
+		);
+	}
+	return rows;
 }
 
 function tokenClaims(access: string): Record<string, unknown> {
@@ -580,7 +604,10 @@ function claudeHeaders(access: string): Record<string, string> {
 
 /** The usage body lists Claude's limits; a probe query adds reset programs to it. */
 function isClaudeUsage(payload: Record<string, unknown>) {
-	return CLAUDE_WINDOWS.some(([key]) => key in payload);
+	return (
+		CLAUDE_WINDOWS.some(([key]) => key in payload) ||
+		parseClaudeQuotas(payload).length > 0
+	);
 }
 
 /**
