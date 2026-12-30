@@ -5,12 +5,14 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   backfill:
     if: github.server_url == 'https://github.com' && github.repository == 'drode1/opencode-usage'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Create missing release entries
         env:
