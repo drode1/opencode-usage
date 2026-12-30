@@ -12,6 +12,7 @@ import type {
 	Provider,
 	QuotaRow,
 	ResetCredits,
+	ResetEntry,
 	SessionRow,
 	Stats,
 	StatsModel,
@@ -1214,18 +1215,81 @@ export default plugin.defineWindow((ctx) => {
 				}
 				rows.push(usageRow(tr("Rate Limit Resets"), resetSummary(credits)));
 				const usable = nearestCredit(credits.entries, now);
+				const useReset = (credit: ResetEntry) =>
+					button(tr("Use reset"), async () => {
+						if (resetPending) return;
+						resetPending = true;
+						const dialog = ctx.GetService("Dialog");
+						try {
+							if (
+								!(await dialog.ConfirmAsync({
+									title: tr("Apply {{provider}} reset?", {
+										provider: quotaTitle(account),
+									}),
+									body: tr("Spend the nearest reset for {{account}}?", {
+										account: account.account,
+									}),
+									confirmLabel: tr("Confirm"),
+									cancelLabel: tr("Cancel"),
+								}))
+							)
+								return;
+							const res = await server.RpcAsync(
+								"my-usage-subscriptions",
+								"applyReset",
+								{
+									// Older servers know only Codex resets and get no providerID for them.
+									...(account.providerID === "openai"
+										? {}
+										: { providerID: account.providerID }),
+									connectionId: credits.connectionId,
+									accountId: credits.accountId,
+									creditId: credit.id,
+								},
+								{ server: owner, directory },
+							);
+							const result = res.json?.output ?? res.json;
+							await dialog.AlertAsync({
+								title: tr("{{provider}} reset", {
+									provider: quotaTitle(account),
+								}),
+								body:
+									res.ok && result === "applied"
+										? tr("Reset applied.")
+										: tr("Reset not confirmed: {{result}}", {
+												result:
+													typeof result === "string" ? result : tr("unknown"),
+											}),
+							});
+						} finally {
+							resetPending = false;
+							refresh();
+						}
+					});
 				for (const credit of credits.entries) {
 					const expiry = credit.expiresAt
 						? tr("Expires {{date}}", {
 								date: localTimestamp(credit.expiresAt),
 							})
 						: tr("Expiry date unavailable");
+					const what =
+						typeof credit.title === "string" && credit.title
+							? `${credit.title} · ${expiry}`
+							: expiry;
+					// The button stands on the row of the reset that it spends.
 					rows.push(
-						<text size={12} color="text-weak" py={2}>
-							{typeof credit.title === "string" && credit.title
-								? `${credit.title} · ${expiry}`
-								: expiry}
-						</text>,
+						credit === usable && !subs?.stale ? (
+							<row w="full" gap={8} py={2} align="center">
+								<text size={12} color="text-weak" grow={1} minW={0} shrink wrap>
+									{what}
+								</text>
+								{useReset(credit)}
+							</row>
+						) : (
+							<text size={12} color="text-weak" py={2}>
+								{what}
+							</text>
+						),
 					);
 				}
 				const availableAt = credits.availableAt ?? 0;
@@ -1242,70 +1306,6 @@ export default plugin.defineWindow((ctx) => {
 						<text size={12} color="text-weak">
 							{tr("A reset can be used once a limit is reached.")}
 						</text>,
-					);
-				if (usable && !subs?.stale)
-					rows.push(
-						<row gap={8} py={4} align="center">
-							<text size={12} color="text-weak" grow={1}>
-								{tr("Next reset to use: {{date}}", {
-									date: usable.expiresAt
-										? localTimestamp(usable.expiresAt)
-										: tr("unknown"),
-								})}
-							</text>
-							{button(tr("Use reset"), async () => {
-								if (resetPending) return;
-								resetPending = true;
-								const dialog = ctx.GetService("Dialog");
-								try {
-									if (
-										!(await dialog.ConfirmAsync({
-											title: tr("Apply {{provider}} reset?", {
-												provider: quotaTitle(account),
-											}),
-											body: tr("Spend the nearest reset for {{account}}?", {
-												account: account.account,
-											}),
-											confirmLabel: tr("Confirm"),
-											cancelLabel: tr("Cancel"),
-										}))
-									)
-										return;
-									const res = await server.RpcAsync(
-										"my-usage-subscriptions",
-										"applyReset",
-										{
-											// Older servers know only Codex resets and get no providerID for them.
-											...(account.providerID === "openai"
-												? {}
-												: { providerID: account.providerID }),
-											connectionId: credits.connectionId,
-											accountId: credits.accountId,
-											creditId: usable.id,
-										},
-										{ server: owner, directory },
-									);
-									const result = res.json?.output ?? res.json;
-									await dialog.AlertAsync({
-										title: tr("{{provider}} reset", {
-											provider: quotaTitle(account),
-										}),
-										body:
-											res.ok && result === "applied"
-												? tr("Reset applied.")
-												: tr("Reset not confirmed: {{result}}", {
-														result:
-															typeof result === "string"
-																? result
-																: tr("unknown"),
-													}),
-									});
-								} finally {
-									resetPending = false;
-									refresh();
-								}
-							})}
-						</row>,
 					);
 				if (credits.availableCount > credits.entries.length)
 					rows.push(

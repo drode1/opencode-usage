@@ -142,7 +142,6 @@
 	"{{n}} available": "Доступно: {{n}}",
 	"Sessions": "Сессии",
 	"Use reset": "Использовать сброс",
-	"Next reset to use: {{date}}": "Ближайший сброс: {{date}}",
 	"Spend the nearest reset for {{account}}?": "Использовать ближайший сброс для {{account}}?",
 	"model steps unavailable": "шагов модели нет",
 	"{{n}} model steps": "шагов модели: {{n}}",

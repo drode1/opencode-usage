@@ -142,7 +142,6 @@
 	"{{n}} available": "{{n}} available",
 	"Sessions": "Sessions",
 	"Use reset": "Use reset",
-	"Next reset to use: {{date}}": "Next reset to use: {{date}}",
 	"Spend the nearest reset for {{account}}?": "Spend the nearest reset for {{account}}?",
 	"model steps unavailable": "model steps unavailable",
 	"{{n}} model steps": "{{n}} model steps",
