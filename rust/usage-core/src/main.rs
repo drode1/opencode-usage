@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use std::io::{self, BufRead, Write};
-use usage_core::{dollar_row, percentage, provider_rollup, DollarRow, RollupRow};
+use usage_core::{DollarRow, RollupRow, dollar_row, percentage, provider_rollup};
 
 const PROTOCOL: &str = "v1";
 const MAX_ROWS: usize = 4096;
