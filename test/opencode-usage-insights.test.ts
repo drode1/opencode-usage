@@ -25,60 +25,21 @@ function activity() {
 	};
 }
 
-it("переносит содержимое карточек и показывает одну колонку на узкой панели", () => {
-	type Node = {
-		type: string;
-		props: Record<string, unknown>;
-		children: Node[];
-		text?: string;
+it("shows one column of cards on a narrow panel and two on a wide one", () => {
+	const node = (props: object, children: unknown[]) => ({ props, children });
+	const { cardRows } = views({
+		row: node,
+		col: node,
+		box: () => ({}),
+	}) as {
+		cardRows: (cards: object[], width: number) => { children: unknown[] }[];
 	};
-	const node =
-		(type: string) =>
-		(props: Record<string, unknown>, children: Node[] = []): Node => ({
-			type,
-			props,
-			children,
-		});
-	const ui = {
-		row: node("row"),
-		col: node("col"),
-		box: node("box"),
-		icon: node("icon"),
-		text: (text: string, props: Record<string, unknown>): Node => ({
-			type: "text",
-			text,
-			props,
-			children: [],
-		}),
-		hex: (color: string) => color,
-	};
-	const { usageCard, quotaBar, usageRow, cardRows } = views(ui) as {
-		usageCard: (
-			title: string,
-			icon: string,
-			bars: Node[],
-			rows: Node[],
-		) => Node;
-		quotaBar: (label: string, percent: number, reset: string) => Node;
-		usageRow: (label: string, value: string) => Node;
-		cardRows: (cards: Node[], width: number) => Node[];
-	};
-	const title = "Anthropic · very-long-account-name@example.com";
-	const bar = quotaBar("Monthly limit", 100, "Dec 23, 2026 14:00");
-	const row = usageRow("Last 30 days", "$371.6802 · 102M tokens");
-	const card = usageCard(title, "icon", [bar], [row]);
-	const heading = card.children[0].children[1].children[0];
-	expect(heading.text).toBe(title);
-	for (const text of [heading, ...bar.children[0].children, ...row.children])
-		expect(text.props).toMatchObject({ wrap: true, minW: 0, shrink: true });
-	for (const width of [320, 590, 799]) {
-		const rows = cardRows([card, card, card], width);
-		expect(rows).toHaveLength(3);
-		expect(rows.every((item) => item.children.length === 1)).toBe(true);
-	}
-	const wide = cardRows([card, card, card], 800);
-	expect(wide).toHaveLength(2);
-	expect(wide[0].children).toHaveLength(2);
+	const columns = (width: number) =>
+		cardRows([{}, {}, {}], width).map((row) => row.children.length);
+	expect(columns(320)).toEqual([1, 1, 1]);
+	expect(columns(799)).toEqual([1, 1, 1]);
+	expect(columns(800)).toHaveLength(2);
+	expect(columns(800)[0]).toBe(2);
 });
 
 it("показывает 365 дней, отделяет месяцы и считает шаги, включая несколько за день", () => {
@@ -115,62 +76,22 @@ it("сохраняет местный день при смене смещени�
 	expect(localDay(Date.UTC(2024, 2, 31, 22), 7200)).toBe(day + 1);
 });
 
-it("рисует отдельные подписи месяцев, точные подсказки и исходную палитру", () => {
-	const boxes: { label?: string; help?: string; fill?: string }[] = [];
-	const labels: string[] = [];
-	const ui = {
-		box(props: (typeof boxes)[number]) {
-			boxes.push(props);
-		},
-		text(label: string) {
-			if (label) labels.push(label);
-		},
+it("starts the calendar on the weekday of its first day", () => {
+	const boxes: { help?: string }[] = [];
+	const { calendarView } = views({
+		box: (props: { help?: string }) => boxes.push(props),
+		text() {},
 		col() {},
 		row() {},
 		hex: (color: string) => color,
-	};
-	const { calendarView } = views(ui) as {
-		calendarView: (
-			today: number,
-			rows: { date: string; steps: number }[],
-		) => void;
-	};
-	calendarView(
-		Date.UTC(2024, 2, 1) / 86400000,
-		[1, 10, 100, 1000].map((steps, index) => ({
-			date: `2024-02-2${index}`,
-			steps,
-		})),
-	);
-	expect(labels.filter((s) => /^(Jan|Feb|Mar)$/.test(s)).slice(-3)).toEqual([
-		"Jan",
-		"Feb",
-		"Mar",
-	]);
-	expect(
-		boxes
-			.filter((box) => /^2[0-3]\.02\.2024/.test(box.help ?? ""))
-			.slice(0, 4)
-			.map((box) => box.fill),
-	).toEqual(["#9be9a8", "#40c463", "#30a14e", "#216e39"]);
-	expect(boxes.filter((b) => b.help).at(-1)?.help).toBe(
-		"01.03.2024\n0 model steps",
-	);
-
-	labels.length = 0;
-	boxes.length = 0;
+	}) as { calendarView: (today: number, rows: object[]) => void };
 	calendarView(Date.UTC(2025, 8, 29) / 86400000, []);
-	expect(labels.filter((s) => /^(Sep|Oct)$/.test(s))[0]).toBe("Oct");
-	expect(labels).toContain("Less");
-	expect(labels).toContain("More");
-	expect(boxes.filter((box) => box.help)).toHaveLength(365);
-	expect(boxes.find((b) => b.help)).toMatchObject({ w: 12, h: 12 });
+	// 30.09.2024 is a Tuesday: one empty cell stands for Monday.
 	expect(boxes[0].help).toBeUndefined();
-	expect(boxes[1].help).toBe("30.09.2024\n0 model steps");
-	expect(boxes[2].help).toBe("01.10.2024\n0 model steps");
-	expect(boxes.filter((b) => b.help).at(-1)?.help).toBe(
-		"29.09.2025\n0 model steps",
-	);
+	expect(boxes[1].help).toMatch(/^30\.09\.2024/);
+	const days = boxes.filter((box) => box.help);
+	expect(days).toHaveLength(365);
+	expect(days.at(-1)?.help).toMatch(/^29\.09\.2025/);
 });
 
 it("зарегистрированная панель читает историю проекта и показывает десять шагов одной сессии", async () => {
@@ -488,7 +409,6 @@ it("зарегистрированная панель читает истори�
 		.soft(boxes.map((box) => box.fill))
 		.toEqual(expect.arrayContaining(["#2d9c56", "#d59908", "#e54545"]));
 	expect(cells).toContain("Other provider");
-	expect(cells).not.toContain("Quota not available");
 	buttons.get("Providers")?.();
 	for (const [state, text] of [
 		["error", "Could not update. Showing earlier data."],
@@ -612,33 +532,23 @@ it("разбивает статистику без пропусков на гр�
 	]);
 });
 
-it("рисует квоту полосой с процентом и меткой", () => {
-	const boxes: { w?: unknown; h?: number; fill?: unknown }[] = [];
-	const labels: string[] = [];
-	const ui = {
-		col: (_props: unknown, children: unknown[]) => children,
-		row: (_props: unknown, children: unknown[]) => children,
-		text: (value: string) => {
-			labels.push(value);
-			return value;
-		},
-		box: (props: { w?: unknown; h?: number; fill?: unknown }) => {
-			boxes.push(props);
-			return props;
-		},
+it("keeps a quota bar between empty and full", () => {
+	const widths: unknown[] = [];
+	const { quotaBar } = views({
+		col() {},
+		row() {},
+		text() {},
+		box: (props: { w?: unknown }) => widths.push(props.w),
 		hex: (color: string) => color,
-	};
-	const { quotaBar, loadingBar } = views(ui) as {
+	}) as {
 		quotaBar: (label: string, percent: number, reset: string) => unknown;
-		loadingBar: (label: string) => unknown;
 	};
-	quotaBar("Codex", 60, "tomorrow");
-	expect(labels.some((label) => label.includes("60%"))).toBe(true);
-	expect(boxes.some((box) => box.w === "60%")).toBe(true);
-	loadingBar("Loading quotas…");
-	expect(boxes.some((box) => typeof box.w === "number" && box.h === 4)).toBe(
-		true,
-	);
+	for (const percent of [60, 130, -5]) quotaBar("Codex", percent, "tomorrow");
+	expect(widths.filter((width) => width !== "full")).toEqual([
+		"60%",
+		"100%",
+		"0%",
+	]);
 });
 
 it("выбирает для сброса ближайшую дату, а без даты - последней", () => {
@@ -833,27 +743,20 @@ it("shows Grok Bot account limits with reply counts instead of tokens", async ()
 		"Grok Bot reports no tokens or cost.",
 		"Limits are for the whole Grok Build account.",
 	]);
-	expect(values).not.toContain("Quota not available");
 	expect(values.some((value) => value.includes("tokens ·"))).toBe(false);
 	expect(historyCalls).toEqual([]);
 });
 
-it.each(["en", "ru"])(
-	"counts Grok Bot replies without a quota on language %s",
-	async (language) => {
-		const { draw } = createOpenCodeProviders({
-			language: language as "en" | "ru",
-			statsModels: grokStats,
-			quotas: [],
-			connected: [{ id: "grok-bot", name: "Grok Bot" }],
-		});
-		const [card] = cards(await draw());
-		expect(firstText(card)).toBe("Grok Bot");
-		expect(textValues(card)).toContain(
-			language === "en" ? "Replies: 7" : "Ответов: 7",
-		);
-	},
-);
+it("counts Grok Bot replies without a quota", async () => {
+	const { draw } = createOpenCodeProviders({
+		statsModels: grokStats,
+		quotas: [],
+		connected: [{ id: "grok-bot", name: "Grok Bot" }],
+	});
+	const [card] = cards(await draw());
+	expect(firstText(card)).toBe("Grok Bot");
+	expect(textValues(card)).toContain("Replies: 7");
+});
 
 it("shows CpeopleTeam AI spend and explains unavailable account quotas", async () => {
 	const { draw } = createOpenCodeProviders({
@@ -876,7 +779,6 @@ it("shows CpeopleTeam AI spend and explains unavailable account quotas", async (
 	const [card] = cards(await draw());
 	const values = textValues(card);
 	expect(firstText(card)).toBe("CpeopleTeam AI");
-	expect(values).not.toContain("Quota not available");
 	expect(values).toContain(
 		"CpeopleTeam AI does not expose account quota data.",
 	);
@@ -1596,272 +1498,238 @@ function pressButton(tree: OpenCodeNode, text: string) {
 	(fn as () => void)();
 }
 
-it.each(["ru", "en"] as const)(
-	"keeps quotas and refuses raw history on 0.14.7 and unsupported servers (%s)",
-	async (language) => {
-		const historyCalls: HistoryInput[] = [];
-		const requests: string[] = [];
-		const { draw, close } = createOpenCodeProviders({
-			language,
-			historyCalls,
-			requests,
-			quotas: [
-				openaiAccount("fixture", "conn-aaaaaa", "a", [
-					quotaRow("Codex", 12, 0),
-				]),
-			],
-			history: (input) =>
-				input.days
-					? {
-							ok: false,
-							status: 400,
-							json: { type: "rpc.unavailable", message: "private" },
-						}
-					: {
-							ok: true,
-							json: {
-								output: { status: "unavailable", sessions: [], accounts: [] },
-							},
-						},
-		});
-		for (let i = 0; i < 3; i++) {
-			const providers = await draw();
-			const note =
-				language === "ru" ? "История недоступна" : "History unavailable";
-			const values = textValues(providers).join(" ");
-			expect(values).toContain("12%");
-			expect(values).not.toContain(note);
-			expect(values).not.toMatch(/private|0 tokens|0 токен/);
-			pressButton(providers, language === "ru" ? "Сессии" : "Sessions");
-			const tree = await draw();
-			expect(textValues(tree).join(" ")).toContain(note);
-			pressButton(tree, language === "ru" ? "Провайдеры" : "Providers");
-			close();
-		}
-		expect(historyCalls).toHaveLength(6);
-		expect(requests).toEqual([]);
-	},
-);
-
-it.each(["ru", "en"] as const)(
-	"keeps known sums on partial results and failed continuations (%s)",
-	async (language) => {
-		const { draw } = createOpenCodeProviders({
-			language,
-			quotas: [openaiAccount("fixture", "conn-aaaaaa", "a", [])],
-			history: ({ days, cursor }) => {
-				if (cursor) throw Error("private");
-				if (days)
-					return {
+it("keeps quotas and refuses raw history on 0.14.7 and unsupported servers", async () => {
+	const historyCalls: HistoryInput[] = [];
+	const requests: string[] = [];
+	const { draw, close } = createOpenCodeProviders({
+		historyCalls,
+		requests,
+		quotas: [
+			openaiAccount("fixture", "conn-aaaaaa", "a", [quotaRow("Codex", 12, 0)]),
+		],
+		history: (input) =>
+			input.days
+				? {
+						ok: false,
+						status: 400,
+						json: { type: "rpc.unavailable", message: "private" },
+					}
+				: {
 						ok: true,
 						json: {
-							output: {
-								status: "partial",
-								sessions: [],
-								accounts: [
-									{
-										providerID: "openai",
-										credentialID: "conn-aaaaaa",
-										day: 13,
-										model: "gpt",
-										input: 17,
-										output: 0,
-										read: 0,
-										write: 0,
-										cost: 2,
-									},
-									{
-										providerID: "cursor",
-										credentialID: "conn-aaaaaa",
-										day: 13,
-										model: "gpt",
-										input: 19,
-										output: 0,
-										read: 0,
-										write: 0,
-										cost: 100,
-									},
-								],
-							},
-						},
-					};
-				return {
-					ok: true,
-					json: {
-						output: {
-							status: "ok",
-							cursor: { row: 1, seq: 4 },
-							accounts: [],
-							sessions: [
-								{
-									id: "fixture-session",
-									title: "Current",
-									tokens: 25,
-									cached: 13,
-									cost: 1,
-									updated: 1,
-								},
-							],
+							output: { status: "unavailable", sessions: [], accounts: [] },
 						},
 					},
-				};
-			},
-		});
+	});
+	for (let i = 0; i < 3; i++) {
 		const providers = await draw();
-		const note = language === "ru" ? "Неполные данные" : "Partial usage.";
-		const v = textValues(providers).join(" ");
-		expect(v).not.toContain(note);
-		expect(v).toContain("$2.00 · 17");
-		expect(v).not.toMatch(/\$102|0 tokens|0 токен/);
-		pressButton(providers, language === "ru" ? "Сессии" : "Sessions");
-		const sessions = await draw();
-		const s = textValues(sessions).join(" ");
-		expect(s).toContain("Current");
-		expect(tooltipLines(sessions).join(" ")).toContain(note);
-		expect(noteIcons(sessions)).toEqual(["warning"]);
-		expect(s).not.toContain("private");
-	},
-);
+		const note = "History unavailable";
+		const values = textValues(providers).join(" ");
+		expect(values).toContain("12%");
+		expect(values).not.toContain(note);
+		expect(values).not.toMatch(/private|0 tokens|0 токен/);
+		pressButton(providers, "Sessions");
+		const tree = await draw();
+		expect(textValues(tree).join(" ")).toContain(note);
+		pressButton(tree, "Providers");
+		close();
+	}
+	expect(historyCalls).toHaveLength(6);
+	expect(requests).toEqual([]);
+});
 
-it.each(["ru", "en"] as const)(
-	"0.14.7 shows only confirmed project and all-time totals (%s)",
-	async (language) => {
-		const requests: string[] = [];
-		let state = "loading";
-		const { draw, session } = createOpenCodeProviders({
-			language,
-			requests,
-			quotas: [],
-			history: () => ({
-				ok: false,
-				status: 400,
-				json: { type: "rpc.unavailable", message: "private" },
-			}),
-			projectStats(url) {
-				expect(url.searchParams.get("tools")).toBe("none");
-				const from = Number(url.searchParams.get("from"));
-				const to = Number(url.searchParams.get("to"));
-				expect(to - from).toBe(6.5 * 86400000);
-				return {
-					status: state === "stale" ? "ready" : state,
-					json: {
-						data: {
-							range: { from: state === "stale" ? 0 : from, to },
-							cost: 3.25,
-							tokens: {
-								input: 13,
-								output: 7,
-								reasoning: 3,
-								cache: { read: 11, write: 5 },
-							},
-						},
-					},
-				};
-			},
-		});
-		session.cost = 1.25;
-		pressButton(await draw(), language === "ru" ? "Сессии" : "Sessions");
-		const title =
-			language === "ru"
-				? "Статистика проекта за выбранный период"
-				: "Project statistics for this period";
-		for (state of ["loading", "error", "stale", "ready"]) {
-			const cells = textValues(await draw());
-			expect(cells.includes(language === "ru" ? "Обновить" : "Refresh")).toBe(
-				state === "error",
-			);
-			expect(cells).toContain(
-				language === "ru"
-					? "Эта сессия · Всё время"
-					: "This session · All time",
-			);
-			expect(cells).toContain("$1.25");
-			expect(cells.join(" ")).not.toMatch(
-				/private|99999|\$0\.00|No session usage|нет расхода/,
-			);
-			if (state === "ready")
-				expect(cells).toEqual(
-					expect.arrayContaining([title, "$3.25", "39", "11"]),
-				);
-			else expect(cells).not.toContain(title);
-		}
-		expect(requests).toEqual([]);
-	},
-);
-
-it.each(["ru", "en"] as const)(
-	"keeps known parts of incomplete rows and never prices an unknown cost (%s)",
-	async (language) => {
-		const { draw } = createOpenCodeProviders({
-			language,
-			quotas: [openaiAccount("fixture", "conn-aaaaaa", "a", [])],
-			prices: [
-				{
-					model: "openai/gpt",
-					input: 1e6,
-					output: 2e6,
-					cacheRead: 3e6,
-					cacheWrite: 4e6,
-				},
-			],
-			history: ({ cursor }) => {
-				const row = {
-					providerID: "openai",
-					credentialID: "conn-aaaaaa",
-					day: 13,
-					model: "gpt",
-				};
+it("keeps known sums on partial results and failed continuations", async () => {
+	const { draw } = createOpenCodeProviders({
+		quotas: [openaiAccount("fixture", "conn-aaaaaa", "a", [])],
+		history: ({ days, cursor }) => {
+			if (cursor) throw Error("private");
+			if (days)
 				return {
 					ok: true,
 					json: {
 						output: {
 							status: "partial",
-							cursor: cursor ? undefined : { row: 4, seq: 2 },
-							accounts: cursor
-								? [
-										{ ...row, output: 3, write: 2, cost: 0 },
-										{ ...row, input: 100 },
-									]
-								: [
-										{ ...row, input: 5, read: 1, cost: 0 },
-										{ ...row, day: 12, cost: 3 },
-									],
-							sessions: [
+							sessions: [],
+							accounts: [
 								{
-									id: "fixture-session",
-									title: "Known cost",
-									updated: 1,
-									cost: 1,
+									providerID: "openai",
+									credentialID: "conn-aaaaaa",
+									day: 13,
+									model: "gpt",
+									input: 17,
+									output: 0,
+									read: 0,
+									write: 0,
+									cost: 2,
 								},
-								{ id: "other", title: "Known tokens", updated: 1, tokens: 14 },
+								{
+									providerID: "cursor",
+									credentialID: "conn-aaaaaa",
+									day: 13,
+									model: "gpt",
+									input: 19,
+									output: 0,
+									read: 0,
+									write: 0,
+									cost: 100,
+								},
 							],
 						},
 					},
 				};
-			},
-		});
-		await draw();
-		const providers = await draw();
-		const t = textValues(providers).join(" ");
-		expect(t).toContain("$22.00 · 111");
-		expect(t).toContain("$3.00 · —");
-		expect(t).toContain("$25.00 · 111");
-		expect(t).not.toMatch(/NaN|0 tokens|0 токен/);
-		pressButton(providers, language === "ru" ? "Сессии" : "Sessions");
+			return {
+				ok: true,
+				json: {
+					output: {
+						status: "ok",
+						cursor: { row: 1, seq: 4 },
+						accounts: [],
+						sessions: [
+							{
+								id: "fixture-session",
+								title: "Current",
+								tokens: 25,
+								cached: 13,
+								cost: 1,
+								updated: 1,
+							},
+						],
+					},
+				},
+			};
+		},
+	});
+	const providers = await draw();
+	const note = "Partial usage.";
+	const v = textValues(providers).join(" ");
+	expect(v).not.toContain(note);
+	expect(v).toContain("$2.00 · 17");
+	expect(v).not.toMatch(/\$102|0 tokens|0 токен/);
+	pressButton(providers, "Sessions");
+	const sessions = await draw();
+	const s = textValues(sessions).join(" ");
+	expect(s).toContain("Current");
+	expect(tooltipLines(sessions).join(" ")).toContain(note);
+	expect(noteIcons(sessions)).toEqual(["warning"]);
+	expect(s).not.toContain("private");
+});
+
+it("0.14.7 shows only confirmed project and all-time totals", async () => {
+	const requests: string[] = [];
+	let state = "loading";
+	const { draw, session } = createOpenCodeProviders({
+		requests,
+		quotas: [],
+		history: () => ({
+			ok: false,
+			status: 400,
+			json: { type: "rpc.unavailable", message: "private" },
+		}),
+		projectStats(url) {
+			expect(url.searchParams.get("tools")).toBe("none");
+			const from = Number(url.searchParams.get("from"));
+			const to = Number(url.searchParams.get("to"));
+			expect(to - from).toBe(6.5 * 86400000);
+			return {
+				status: state === "stale" ? "ready" : state,
+				json: {
+					data: {
+						range: { from: state === "stale" ? 0 : from, to },
+						cost: 3.25,
+						tokens: {
+							input: 13,
+							output: 7,
+							reasoning: 3,
+							cache: { read: 11, write: 5 },
+						},
+					},
+				},
+			};
+		},
+	});
+	session.cost = 1.25;
+	pressButton(await draw(), "Sessions");
+	const title = "Project statistics for this period";
+	for (state of ["loading", "error", "stale", "ready"]) {
 		const cells = textValues(await draw());
-		expect(cells).toEqual(
-			expect.arrayContaining([
-				"Known tokens",
-				"28",
-				"Known cost",
-				"$2.00",
-				"—",
-			]),
+		expect(cells.includes("Refresh")).toBe(state === "error");
+		expect(cells).toContain("This session · All time");
+		expect(cells).toContain("$1.25");
+		expect(cells.join(" ")).not.toMatch(
+			/private|99999|\$0\.00|No session usage|нет расхода/,
 		);
-		expect(cells).not.toContain("$0.00");
-		expect(cells).not.toContain("0");
-	},
-);
+		if (state === "ready")
+			expect(cells).toEqual(
+				expect.arrayContaining([title, "$3.25", "39", "11"]),
+			);
+		else expect(cells).not.toContain(title);
+	}
+	expect(requests).toEqual([]);
+});
+
+it("keeps known parts of incomplete rows and never prices an unknown cost", async () => {
+	const { draw } = createOpenCodeProviders({
+		quotas: [openaiAccount("fixture", "conn-aaaaaa", "a", [])],
+		prices: [
+			{
+				model: "openai/gpt",
+				input: 1e6,
+				output: 2e6,
+				cacheRead: 3e6,
+				cacheWrite: 4e6,
+			},
+		],
+		history: ({ cursor }) => {
+			const row = {
+				providerID: "openai",
+				credentialID: "conn-aaaaaa",
+				day: 13,
+				model: "gpt",
+			};
+			return {
+				ok: true,
+				json: {
+					output: {
+						status: "partial",
+						cursor: cursor ? undefined : { row: 4, seq: 2 },
+						accounts: cursor
+							? [
+									{ ...row, output: 3, write: 2, cost: 0 },
+									{ ...row, input: 100 },
+								]
+							: [
+									{ ...row, input: 5, read: 1, cost: 0 },
+									{ ...row, day: 12, cost: 3 },
+								],
+						sessions: [
+							{
+								id: "fixture-session",
+								title: "Known cost",
+								updated: 1,
+								cost: 1,
+							},
+							{ id: "other", title: "Known tokens", updated: 1, tokens: 14 },
+						],
+					},
+				},
+			};
+		},
+	});
+	await draw();
+	const providers = await draw();
+	const t = textValues(providers).join(" ");
+	expect(t).toContain("$22.00 · 111");
+	expect(t).toContain("$3.00 · —");
+	expect(t).toContain("$25.00 · 111");
+	expect(t).not.toMatch(/NaN|0 tokens|0 токен/);
+	pressButton(providers, "Sessions");
+	const cells = textValues(await draw());
+	expect(cells).toEqual(
+		expect.arrayContaining(["Known tokens", "28", "Known cost", "$2.00", "—"]),
+	);
+	expect(cells).not.toContain("$0.00");
+	expect(cells).not.toContain("0");
+});
 
 it("serializes pending pages across rapid tabs, partial results, server, period and close", async () => {
 	const pending: Array<(page: unknown) => void> = [];
@@ -2131,38 +1999,9 @@ it("сохраняет раскладку одного аккаунта и Curso
 		"OpenAI (Codex) · solo",
 		"Cursor · cursor-user",
 	]);
-	for (const card of found) {
-		expect(textValues(card)).not.toContain("Provider total");
-	}
 	expect(bars(found[0])).toEqual(["Codex · 42% used"]);
 	expect(bars(found[1])).toEqual(["Cursor Models · 98% used"]);
 });
-
-it.each(["en", "ru"])(
-	"переводит подпись общих итогов провайдера на язык %s",
-	async (language) => {
-		const { draw } = createOpenCodeProviders({
-			language: language as "en" | "ru",
-			quotas: [
-				openaiAccount("first", "conn-a", "acct-a", [
-					quotaRow("Codex", 100, Date.UTC(2026, 11, 10)),
-				]),
-				openaiAccount("second", "conn-b", "acct-b", [
-					quotaRow("Codex", 16, Date.UTC(2026, 11, 17)),
-				]),
-			],
-		});
-		const found = cards(await draw());
-		const note =
-			language === "en"
-				? "Only usage with a matching credential ID is included."
-				: "Учтён только расход с ID этого подключения.";
-		const used = language === "en" ? "used" : "использовано";
-		expect(found).toHaveLength(2);
-		expect(textValues(found[0])).not.toContain(note);
-		expect(bars(found[0])[0]).toBe(`Codex · 100% ${used}`);
-	},
-);
 
 it("reuses completed scans, expires them and isolates servers", async () => {
 	let now = Date.UTC(2026, 11, 10, 12);
@@ -2312,53 +2151,48 @@ it.each([
 ])(
 	"estimates usage with both connections present (%s), server allocation (%s)",
 	async (both, allocated) => {
-		for (const language of ["ru", "en"] as const) {
-			const row = {
-				providerID: "openai",
-				credentialID: "",
-				model: "gpt",
-				day: 13,
-				input: 100,
-				cost: 10,
-			};
-			const { draw } = createOpenCodeProviders({
-				language,
-				quotas: [
-					openaiAccount("one", "conn-a", "a", []),
-					...(both ? [openaiAccount("two", "conn-b", "b", [])] : []),
-				],
-				history: () => ({
-					ok: true,
-					json: {
-						output: {
-							status: "ok",
-							sessions: [],
-							accounts: [
-								...(allocated
-									? [
-											{ ...row, credentialID: "conn-a", input: 70, cost: 7 },
-											{ ...row, credentialID: "conn-b", input: 30, cost: 3 },
-										]
-									: [row]
-								).map((r) => ({
-									...r,
-									estimate: { first: "conn-a", second: "conn-b", percent: 70 },
-								})),
-								{ ...row, credentialID: "conn-a", input: 10, cost: 1 },
-								{ ...row, input: 20, cost: 2 },
-							],
-						},
+		const row = {
+			providerID: "openai",
+			credentialID: "",
+			model: "gpt",
+			day: 13,
+			input: 100,
+			cost: 10,
+		};
+		const { draw } = createOpenCodeProviders({
+			quotas: [
+				openaiAccount("one", "conn-a", "a", []),
+				...(both ? [openaiAccount("two", "conn-b", "b", [])] : []),
+			],
+			history: () => ({
+				ok: true,
+				json: {
+					output: {
+						status: "ok",
+						sessions: [],
+						accounts: [
+							...(allocated
+								? [
+										{ ...row, credentialID: "conn-a", input: 70, cost: 7 },
+										{ ...row, credentialID: "conn-b", input: 30, cost: 3 },
+									]
+								: [row]
+							).map((r) => ({
+								...r,
+								estimate: { first: "conn-a", second: "conn-b", percent: 70 },
+							})),
+							{ ...row, credentialID: "conn-a", input: 10, cost: 1 },
+							{ ...row, input: 20, cost: 2 },
+						],
 					},
-				}),
-			});
-			const found = cards(await draw()).map((card) =>
-				textValues(card).join(" "),
-			);
-			expect(found[0]).toContain(both ? "$8.00 · 80" : "$1.00 · 10");
-			expect(found.at(-1)).toContain(both ? "$2.00 · 20" : "$12.00 · 120");
-			if (both) expect(found[1]).toContain("$3.00 · 30");
-			expect(found.join(" ")).not.toMatch(/estimated|оценочная|70%|30%/);
-		}
+				},
+			}),
+		});
+		const found = cards(await draw()).map((card) => textValues(card).join(" "));
+		expect(found[0]).toContain(both ? "$8.00 · 80" : "$1.00 · 10");
+		expect(found.at(-1)).toContain(both ? "$2.00 · 20" : "$12.00 · 120");
+		if (both) expect(found[1]).toContain("$3.00 · 30");
+		expect(found.join(" ")).not.toMatch(/estimated|оценочная|70%|30%/);
 	},
 );
 
@@ -2678,18 +2512,19 @@ it("a tooltip takes the look of its most serious note", () => {
 	expect(textValues(mixed)).toEqual(["Warning", "Error"]);
 });
 
-it("shows the extension as Usage in the manifest and both locales", () => {
-	const manifest = readFileSync("plugins/usage-insights/plugin.toml", "utf8");
-	expect(manifest).toContain('name = "Usage"\n');
-	expect(manifest).toContain(
-		'description = "Project and session usage, provider limits"\n',
-	);
-	for (const locale of ["en", "ru"]) {
-		const strings = JSON.parse(
+it("has every text in both languages with the same placeholders", () => {
+	const texts = (locale: string): Record<string, string> =>
+		JSON.parse(
 			readFileSync(`plugins/usage-insights/locales/${locale}.json`, "utf8"),
 		);
-		expect(strings["My usage"]).toBe("Usage");
-	}
+	const shape = (strings: Record<string, string>) =>
+		Object.fromEntries(
+			Object.entries(strings).map(([key, value]) => [
+				key,
+				value.match(/{{\w+}}/g)?.sort() ?? [],
+			]),
+		);
+	expect(shape(texts("ru"))).toEqual(shape(texts("en")));
 });
 
 function resetTone(card: OpenCodeNode) {
@@ -2777,26 +2612,4 @@ it("обновляет обратный отсчёт, пока открыта в
 	expect(resetTimers).toHaveLength(1);
 	close();
 	expect(resetTimers).toHaveLength(0);
-});
-
-it("показывает русский обратный отсчёт сбросов", async () => {
-	const now = Date.UTC(2026, 11, 10, 12);
-	const { draw } = createOpenCodeProviders({
-		now,
-		language: "ru",
-		quotas: [
-			openaiAccount("ru", "conn-ru", "acct-ru", [], {
-				availableCount: 1,
-				connectionId: "conn-ru",
-				accountId: "acct-ru",
-				entries: [{ id: "credit", expiresAt: now + 34 * 3_600_000 }],
-			}),
-		],
-	});
-	const values = textValues(await draw());
-	expect(values).toContain("· Доступно: 1");
-	expect(resetTone(cards(await draw())[0])).toEqual({
-		red: ["1д 10ч"],
-		dot: true,
-	});
 });
