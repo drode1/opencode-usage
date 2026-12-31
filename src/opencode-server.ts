@@ -7,9 +7,13 @@ import {
 import {
 	applyReset,
 	loadSubscriptionQuotas,
+	type QuotaMemory,
 } from "./opencode-subscription-usage.js";
 import { historyPage } from "./usage-history.js";
 import { UsageHistory } from "./usage-history-rpc.js";
+
+// One per process: every open folder has its own instance of this plugin.
+const quotas: QuotaMemory = new Map();
 
 export default Plugin.define({
 	id: "usage",
@@ -17,9 +21,9 @@ export default Plugin.define({
 		for (const rpc of [SubscriptionUsage, OpenCodeSubscriptions])
 			await ctx.rpc.register(rpc, {
 				applyReset: (input, { signal }) =>
-					applyReset(ctx.integration, input, signal),
+					applyReset(ctx.integration, input, signal, quotas),
 				quotas: (_input, { signal }) =>
-					loadSubscriptionQuotas(ctx.integration, signal),
+					loadSubscriptionQuotas(ctx.integration, signal, quotas),
 				prices: ({ models }, { signal }) =>
 					usagePrices(ctx.model, models, signal),
 			});

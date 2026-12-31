@@ -99,7 +99,7 @@ function cursorDollars(
 				unit: "usd",
 			};
 	}
-	if (amount?.limit === undefined || amount.remaining === undefined) return [];
+	if (!amount?.limit || amount.remaining === undefined) return [];
 	const used = useReportedPercent ? number(bucket[percentField]) : undefined;
 	const normalized = quotaDollarRow(
 		amount.limit,
@@ -311,6 +311,9 @@ function tokenClaims(access: string): Record<string, unknown> {
 	}
 }
 
+/** `lookup` answers this when the provider did not: a network error, a 5xx or a 429. */
+const UNREACHABLE: Record<string, unknown> = Object.freeze({});
+
 async function lookup(
 	url: string,
 	init: RequestInit,
@@ -336,20 +339,27 @@ async function lookup(
 			await new Promise((resolve) => setTimeout(resolve, 150));
 	}
 	signal.throwIfAborted();
-	return {};
+	return UNREACHABLE;
+}
+
+/** What one connection reported. `unreachable`: the rows are missing, not gone. */
+interface Reading {
+	quotas: Omit<SubscriptionQuota, "account" | "connectionId">[];
+	unreachable: boolean;
 }
 
 async function cursorQuotas(
 	access: string,
 	signal: AbortSignal,
 	includeAmounts = false,
-): Promise<QuotaRow[]> {
+): Promise<{ rows: QuotaRow[]; unreachable: boolean }> {
 	const sub = tokenClaims(access).sub;
 	const user = typeof sub === "string" ? sub.split("|").at(-1) : undefined;
 	const headers = {
 		Accept: "application/json",
 		Authorization: `Bearer ${access}`,
 	};
+	let unreachable = false;
 	if (user) {
 		const summary = await lookup(
 			CURSOR_SUMMARY,
@@ -361,6 +371,7 @@ async function cursorQuotas(
 			},
 			signal,
 		);
+		unreachable = summary === UNREACHABLE;
 		let weeklyReset = 0;
 		if (
 			typeof summary.membershipType === "string" &&
@@ -382,10 +393,10 @@ async function cursorQuotas(
 			weeklyReset = timestamp(record(plan.planInfo).includedUsageResetsAt);
 		}
 		const rows = parseCursorQuotas(summary, weeklyReset, includeAmounts);
-		if (rows.length) return rows;
+		if (rows.length) return { rows, unreachable };
 	}
 	const usage = await lookup(CURSOR_USAGE, { headers }, signal);
-	return Object.entries(usage).flatMap(([label, value]) => {
+	const rows = Object.entries(usage).flatMap(([label, value]): QuotaRow[] => {
 		const bucket = record(value);
 		const used = number(bucket.numRequests);
 		const cap = number(bucket.maxRequestUsage);
@@ -402,6 +413,7 @@ async function cursorQuotas(
 			},
 		];
 	});
+	return { rows, unreachable: unreachable || usage === UNREACHABLE };
 }
 
 function codexHeaders(access: string) {
@@ -458,12 +470,19 @@ export async function applyReset(
 	integration: Plugin.Context["integration"],
 	input: ResetInput,
 	signal: AbortSignal,
+	memory: QuotaMemory = new Map(),
 ): Promise<ResetResult> {
 	const provider = input.providerID ?? "openai";
-	if (provider === "openai") return applyCodexReset(integration, input, signal);
-	if (provider === "anthropic")
-		return applyClaudeReset(integration, input, signal);
-	return "unavailable";
+	const apply = { openai: applyCodexReset, anthropic: applyClaudeReset }[
+		provider as string
+	];
+	if (!apply) return "unavailable";
+	try {
+		return await apply(integration, input, signal);
+	} finally {
+		// The limits read before the reset are wrong now.
+		memory.delete(memoryKey(provider, input.connectionId));
+	}
 }
 
 async function applyCodexReset(
@@ -537,13 +556,18 @@ async function applyCodexReset(
 	}
 }
 
+type AccountQuota = Pick<
+	SubscriptionQuota,
+	"rows" | "resetCredits" | "accountId"
+> & { unreachable: boolean };
+
 async function codexQuotas(
 	access: string,
 	connectionId: string,
 	signal: AbortSignal,
-): Promise<Pick<SubscriptionQuota, "rows" | "resetCredits" | "accountId">> {
+): Promise<AccountQuota> {
 	const headers = codexHeaders(access);
-	if (!headers) return { rows: [] };
+	if (!headers) return { rows: [], unreachable: false };
 	const accountId = headers["ChatGPT-Account-Id"];
 	const [payload, inventory] = await Promise.all([
 		// The usage body carries the progress bars. A busy event loop can trip
@@ -556,15 +580,17 @@ async function codexQuotas(
 		lookup(CODEX_RESETS, { headers }, signal),
 	]);
 	const rows = parseCodexQuotas(payload, Date.now());
+	const unreachable = payload === UNREACHABLE;
 	const reportedCount = number(
 		record(payload.rate_limit_reset_credits).available_count,
 	);
 	const count = number(inventory.available_count) ?? reportedCount;
 	if (count === undefined && !Array.isArray(inventory.credits))
-		return { rows, accountId };
+		return { rows, unreachable, accountId };
 	const entries = creditEntries(inventory, accountId);
 	return {
 		rows,
+		unreachable,
 		accountId,
 		resetCredits: {
 			availableCount: Math.max(entries.length, Math.trunc(count ?? 0)),
@@ -751,7 +777,7 @@ async function claudeQuotas(
 	access: string,
 	connectionId: string,
 	signal: AbortSignal,
-): Promise<Pick<SubscriptionQuota, "rows" | "resetCredits" | "accountId">> {
+): Promise<AccountQuota> {
 	const headers = claudeHeaders(access);
 	let payload = await lookup(
 		`${CLAUDE_USAGE}?${CLAUDE_SAVED_RESETS}=1&skip_spend=1`,
@@ -764,13 +790,15 @@ async function claudeQuotas(
 	const resets = probed
 		? await claudeResets(payload, headers, signal)
 		: undefined;
-	if (!resets) return { rows };
+	const unreachable = payload === UNREACHABLE;
+	if (!resets) return { rows, unreachable };
 	// A reset is spent per organization, so resolve it only when one can be spent.
 	const accountId = resets.entries.some((e) => e.id)
 		? await claudeOrganization(headers, signal)
 		: undefined;
 	return {
 		rows,
+		unreachable,
 		...(accountId ? { accountId } : {}),
 		resetCredits: {
 			...resets,
@@ -890,187 +918,251 @@ async function applyClaudeReset(
 	}
 }
 
+type SubscriptionProvider = "cursor" | "grok-bot" | "openai" | "anthropic";
+type Integrations = Plugin.Context["integration"];
+type Connection = Awaited<
+	ReturnType<Integrations["list"]>
+>["data"][number]["connections"][number];
+type Credential = NonNullable<
+	Awaited<ReturnType<Integrations["connection"]["resolve"]>>
+>;
+
 async function openCodeQuotas(
-	integration: Plugin.Context["integration"],
-	data: Awaited<ReturnType<Plugin.Context["integration"]["list"]>>["data"],
+	id: string,
+	credential: Credential,
 	signal: AbortSignal,
-) {
-	const rows = await Promise.all(
-		data.flatMap(({ id, connections }) => {
-			if (id !== "opencode" && id !== "opencode-go") return [];
-			return connections.map(async (connection) => {
+): Promise<Reading> {
+	const nothing: Reading = { quotas: [], unreachable: false };
+	if (credential.type === "external") return nothing;
+	const origin = credential.metadata?.server;
+	// Do not forward a custom Console's credentials to the public service.
+	if (
+		origin !== undefined &&
+		(typeof origin !== "string" ||
+			!/^https:\/\/(?:opencode\.ai\/console|console\.opencode\.ai)\/?$/.test(
+				origin,
+			))
+	)
+		return nothing;
+	const org = credential.metadata?.orgID;
+	if (credential.type === "oauth" && (!org || credential.expires <= Date.now()))
+		return nothing;
+	const token =
+		credential.type === "oauth" ? credential.access : credential.key;
+	if (!token) return nothing;
+	let unreachable = false;
+	const read = async (go: boolean) => {
+		const headers: Record<string, string> = {
+			Authorization: `Bearer ${token}`,
+			Accept: "application/json",
+		};
+		if (typeof org === "string" && org)
+			headers[go ? "x-opencode-org-id" : "x-org-id"] = org;
+		try {
+			const response = await fetch(
+				go
+					? "https://opencode.ai/zen/go/v1/usage"
+					: "https://opencode.ai/console/api/policies/current-budgets",
+				{
+					headers,
+					redirect: "error",
+					signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+				},
+			);
+			if (response.ok) return await response.json();
+			unreachable ||= response.status >= 500 || response.status === 429;
+		} catch {
+			signal.throwIfAborted();
+			unreachable = true;
+		}
+	};
+	const [go, budgets] = await Promise.all([
+		read(true),
+		id === "opencode" ? read(false) : undefined,
+	]);
+	const usage = record(record(go).usage);
+	const meters = [
+		["rolling", "5h", "5-hour limit"],
+		["weekly", "7d", "Weekly limit"],
+		["monthly", "month", "Monthly limit"],
+	].flatMap(([key, window, label]) => {
+		const meter = record(usage[key]);
+		return percentage(
+			label,
+			window,
+			meter.status === "rate-limited" ? 100 : meter.percent,
+			timestamp(meter.resetsAt),
+		);
+	});
+	const policies: QuotaRow[] = [];
+	if (Array.isArray(budgets))
+		for (const [index, item] of budgets.entries()) {
+			const budget = record(item);
+			const limit = number(budget.limitDollars);
+			if (!limit) continue;
+			const models = Array.isArray(budget.models)
+				? budget.models
+						.map(record)
+						.filter((m) => number(m.spentDollars) !== undefined)
+				: [];
+			for (const entry of budget.per === "model" && models.length
+				? models
+				: [budget]) {
+				const spent = number(entry.spentDollars);
+				if (spent === undefined) continue;
+				const suffix = typeof entry.name === "string" ? ` · ${entry.name}` : "";
+				policies.push(
+					...percentage(
+						`Budget ${index + 1}${suffix}`,
+						"budget",
+						(100 * spent) / limit,
+						timestamp(budget.resetsAt),
+					),
+				);
+			}
+		}
+	const quotas: Reading["quotas"] = [];
+	if (meters.length) quotas.push({ providerID: "opencode-go", rows: meters });
+	if (policies.length) quotas.push({ providerID: "opencode", rows: policies });
+	return { quotas, unreachable };
+}
+
+async function subscriptionQuotas(
+	id: SubscriptionProvider,
+	credential: Credential,
+	connectionId: string,
+	signal: AbortSignal,
+): Promise<Reading> {
+	if (
+		credential.type !== "oauth" ||
+		!credential.access ||
+		credential.expires <= Date.now()
+	)
+		return { quotas: [], unreachable: false };
+	const { access } = credential;
+	const { unreachable, ...quota }: AccountQuota =
+		id === "anthropic"
+			? await claudeQuotas(access, connectionId, signal)
+			: id === "openai"
+				? await codexQuotas(access, connectionId, signal)
+				: await cursorQuotas(access, signal, id === "grok-bot");
+	return {
+		quotas:
+			quota.rows.length || quota.resetCredits
+				? [
+						{
+							providerID: id,
+							...(RESET_PROVIDERS.has(id) ? { resetSupported: true } : {}),
+							...quota,
+						},
+					]
+				: [],
+		unreachable,
+	};
+}
+
+/** Opening the window again within this time asks the providers nothing. */
+const REUSE_MS = 60_000;
+/** How long an account keeps its last limits while its provider does not answer. */
+const KEEP_MS = 15 * 60_000;
+
+interface Remembered {
+	at: number;
+	quotas: SubscriptionQuota[];
+	loading?: Promise<SubscriptionQuota[]>;
+}
+/** The last answer per connection, shared by every folder and window. */
+export type QuotaMemory = Map<string, Remembered>;
+const memoryKey = (provider: string, connectionId: string) =>
+	JSON.stringify([provider, connectionId]);
+
+function connectionQuotas(
+	integration: Integrations,
+	id: string,
+	connection: Connection & { type: "credential" },
+	memory: QuotaMemory,
+): Promise<SubscriptionQuota[]> {
+	const key = memoryKey(id, connection.id);
+	const known = memory.get(key) ?? { at: 0, quotas: [] };
+	memory.set(key, known);
+	if (known.loading) return known.loading;
+	if (known.quotas.length && Date.now() - known.at < REUSE_MS)
+		return Promise.resolve(known.quotas);
+	// Not the caller's signal: closing one window must not fail another one's
+	// read. Every request inside has its own deadline.
+	const { signal } = new AbortController();
+	const read = async () => {
+		let reading: Reading;
+		try {
+			const credential = await integration.connection.resolve(connection);
+			reading = !credential
+				? { quotas: [], unreachable: false }
+				: id === "opencode" || id === "opencode-go"
+					? await openCodeQuotas(id, credential, signal)
+					: await subscriptionQuotas(
+							id as SubscriptionProvider,
+							credential,
+							connection.id,
+							signal,
+						);
+		} catch {
+			reading = { quotas: [], unreachable: true };
+		}
+		const now = Date.now();
+		if (reading.unreachable && known.quotas.length && now - known.at < KEEP_MS)
+			return known.quotas.map((quota) => ({
+				...quota,
+				rows: quota.rows.filter((row) => !row.resetsAt || row.resetsAt > now),
+			}));
+		// The label is display text and may repeat. Quotas travel with the
+		// credential connection id and the provider account id when known:
+		// the Codex account from its token, the Claude organization.
+		const quotas = reading.quotas.map((quota) => ({
+			account: connection.label,
+			connectionId: connection.id,
+			...quota,
+		}));
+		if (!reading.unreachable) Object.assign(known, { at: now, quotas });
+		return quotas;
+	};
+	known.loading = read().finally(() => {
+		known.loading = undefined;
+	});
+	return known.loading;
+}
+
+export async function loadSubscriptionQuotas(
+	integration: Integrations,
+	signal: AbortSignal,
+	memory: QuotaMemory = new Map(),
+): Promise<SubscriptionQuota[]> {
+	const { data } = await integration.list(undefined, { signal });
+	const seen = new Set<string>();
+	// OpenCode's own limits come last.
+	const isOpenCode = (id: string) => id === "opencode" || id === "opencode-go";
+	const reads = [...data]
+		.sort((a, b) => Number(isOpenCode(a.id)) - Number(isOpenCode(b.id)))
+		.flatMap(({ id, connections }) => {
+			// Grok Bot signs in with a Grok Build (formerly Cursor) account, so its
+			// limits are that account's. The desktop app login has no token here.
+			const methods = isOpenCode(id)
+				? ["key", "oauth"]
+				: ["cursor", "grok-bot", "openai", "anthropic"].includes(id)
+					? ["oauth"]
+					: [];
+			return connections.flatMap((connection) => {
 				if (
 					connection.type !== "credential" ||
 					connection.status?.status === "needs_auth" ||
-					!["key", "oauth"].includes(connection.method)
+					!methods.includes(connection.method)
 				)
 					return [];
-				const credential = await integration.connection
-					.resolve(connection)
-					.catch(() => undefined);
-				signal.throwIfAborted();
-				if (!credential || credential.type === "external") return [];
-				const origin = credential.metadata?.server;
-				// Do not forward a custom Console's credentials to the public service.
-				if (
-					origin !== undefined &&
-					(typeof origin !== "string" ||
-						!/^https:\/\/(?:opencode\.ai\/console|console\.opencode\.ai)\/?$/.test(
-							origin,
-						))
-				)
-					return [];
-				const org = credential.metadata?.orgID;
-				if (
-					credential.type === "oauth" &&
-					(!org || credential.expires <= Date.now())
-				)
-					return [];
-				const token =
-					credential.type === "oauth" ? credential.access : credential.key;
-				if (!token) return [];
-				const read = async (go: boolean) => {
-					const headers: Record<string, string> = {
-						Authorization: `Bearer ${token}`,
-						Accept: "application/json",
-					};
-					if (typeof org === "string" && org)
-						headers[go ? "x-opencode-org-id" : "x-org-id"] = org;
-					try {
-						const response = await fetch(
-							go
-								? "https://opencode.ai/zen/go/v1/usage"
-								: "https://opencode.ai/console/api/policies/current-budgets",
-							{
-								headers,
-								redirect: "error",
-								signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
-							},
-						);
-						if (response.ok) return await response.json();
-					} catch {
-						signal.throwIfAborted();
-					}
-				};
-				const [go, budgets] = await Promise.all([
-					read(true),
-					id === "opencode" ? read(false) : undefined,
-				]);
-				const usage = record(record(go).usage);
-				const meters = [
-					["rolling", "5h", "5-hour limit"],
-					["weekly", "7d", "Weekly limit"],
-					["monthly", "month", "Monthly limit"],
-				].flatMap(([key, window, label]) => {
-					const meter = record(usage[key]);
-					return percentage(
-						label,
-						window,
-						meter.status === "rate-limited" ? 100 : meter.percent,
-						timestamp(meter.resetsAt),
-					);
-				});
-				const policies: QuotaRow[] = [];
-				if (Array.isArray(budgets))
-					for (const [index, item] of budgets.entries()) {
-						const budget = record(item);
-						const limit = number(budget.limitDollars);
-						if (!limit) continue;
-						const models = Array.isArray(budget.models)
-							? budget.models
-									.map(record)
-									.filter((m) => number(m.spentDollars) !== undefined)
-							: [];
-						for (const entry of budget.per === "model" && models.length
-							? models
-							: [budget]) {
-							const spent = number(entry.spentDollars);
-							if (spent === undefined) continue;
-							const suffix =
-								typeof entry.name === "string" ? ` · ${entry.name}` : "";
-							policies.push(
-								...percentage(
-									`Budget ${index + 1}${suffix}`,
-									"budget",
-									(100 * spent) / limit,
-									timestamp(budget.resetsAt),
-								),
-							);
-						}
-					}
-				const accounts: SubscriptionQuota[] = [];
-				const common = {
-					account: connection.label,
-					connectionId: connection.id,
-				};
-				if (meters.length)
-					accounts.push({ ...common, providerID: "opencode-go", rows: meters });
-				if (policies.length)
-					accounts.push({ ...common, providerID: "opencode", rows: policies });
-				return accounts;
+				seen.add(memoryKey(id, connection.id));
+				return [connectionQuotas(integration, id, connection, memory)];
 			});
-		}),
-	);
-	return rows.flat();
-}
-export async function loadSubscriptionQuotas(
-	integration: Plugin.Context["integration"],
-	signal: AbortSignal,
-): Promise<SubscriptionQuota[]> {
-	const { data } = await integration.list(undefined, { signal });
-	const [openCode, quotas] = await Promise.all([
-		openCodeQuotas(integration, data, signal),
-		Promise.all(
-			data.flatMap(({ id, connections }) => {
-				// Grok Bot signs in with a Grok Build (formerly Cursor) account, so its
-				// limits are that account's. The desktop app login has no token here.
-				if (!["cursor", "grok-bot", "openai", "anthropic"].includes(id))
-					return [];
-				return connections.map(
-					async (connection): Promise<SubscriptionQuota | undefined> => {
-						if (
-							connection.type !== "credential" ||
-							connection.method !== "oauth" ||
-							connection.status?.status === "needs_auth"
-						)
-							return;
-						const credential = await integration.connection
-							.resolve(connection)
-							.catch(() => undefined);
-						signal.throwIfAborted();
-						if (
-							credential?.type !== "oauth" ||
-							!credential.access ||
-							credential.expires <= Date.now()
-						)
-							return;
-						const quota =
-							id === "cursor" || id === "grok-bot"
-								? {
-										rows: await cursorQuotas(
-											credential.access,
-											signal,
-											id === "grok-bot",
-										),
-									}
-								: id === "anthropic"
-									? await claudeQuotas(credential.access, connection.id, signal)
-									: await codexQuotas(credential.access, connection.id, signal);
-						if (!quota.rows.length && !quota.resetCredits) return;
-						// The label is display text and may repeat. Quotas travel with the
-						// credential connection id and the provider account id when known:
-						// the Codex account from its token, the Claude organization.
-						return {
-							providerID: id as SubscriptionQuota["providerID"],
-							account: connection.label,
-							connectionId: connection.id,
-							...(RESET_PROVIDERS.has(id) ? { resetSupported: true } : {}),
-							...quota,
-						};
-					},
-				);
-			}),
-		),
-	]);
-	return [...quotas.filter((quota) => quota !== undefined), ...openCode];
+		});
+	for (const key of memory.keys()) if (!seen.has(key)) memory.delete(key);
+	const quotas = await Promise.all(reads);
+	signal.throwIfAborted();
+	return quotas.flat();
 }
