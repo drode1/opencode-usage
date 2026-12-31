@@ -23,22 +23,22 @@
 	},
 	"overrides": {
 		"cross-spawn": "7.1.2",
-		"glob": "14.0.7",
-		"minimatch": "11.0.10",
-		"tar": "8.1.2",
-		"vite": "7.3.8"
+		"glob": "14.0.9",
+		"minimatch": "11.0.31",
+		"tar": "8.2.3",
+		"vite": "8.4.6"
 	},
 	"dependencies": {
 		"effect": "4.1.0"
 	},
 	"devDependencies": {
-		"@biomejs/biome": "^2.6.4",
+		"@biomejs/biome": "^2.6.12",
 		"@opencode/client": "2.7.0",
 		"@opencode/plugin": "2.7.0",
-		"@types/node": "^26.6.6",
+		"@types/node": "^26.6.12",
 		"esbuild": "0.28.2",
-		"typescript": "^7.0.2",
-		"vitest": "^5.0.5"
+		"typescript": "^7.1.2",
+		"vitest": "^5.1.2"
 	},
 	"files": [
 		"src",
