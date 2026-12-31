@@ -22,8 +22,8 @@ export default Plugin.define({
 			await ctx.rpc.register(rpc, {
 				applyReset: (input, { signal }) =>
 					applyReset(ctx.integration, input, signal, quotas),
-				quotas: (_input, { signal }) =>
-					loadSubscriptionQuotas(ctx.integration, signal, quotas),
+				quotas: (input, { signal }) =>
+					loadSubscriptionQuotas(ctx.integration, signal, quotas, input),
 				prices: ({ models }, { signal }) =>
 					usagePrices(ctx.model, models, signal),
 			});

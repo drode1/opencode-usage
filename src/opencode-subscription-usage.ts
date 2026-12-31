@@ -2,6 +2,7 @@ import type { Plugin } from "@opencode/plugin";
 import { parseCursorCentsBucket } from "./cursor-limits.js";
 import type {
 	QuotaRow,
+	QuotasInput,
 	ResetInput,
 	ResetResult,
 	SubscriptionQuota,
@@ -1070,6 +1071,8 @@ interface Remembered {
 	at: number;
 	quotas: SubscriptionQuota[];
 	loading?: Promise<SubscriptionQuota[]>;
+	/** What the last read gave, also when the provider failed or has no limits. */
+	last?: { at: number; quotas: SubscriptionQuota[] };
 }
 /** The last answer per connection, shared by every folder and window. */
 export type QuotaMemory = Map<string, Remembered>;
@@ -1081,11 +1084,15 @@ function connectionQuotas(
 	id: string,
 	connection: Connection & { type: "credential" },
 	memory: QuotaMemory,
+	/** The window already waits for this read, so a failure counts as its answer too. */
+	waiting: boolean,
 ): Promise<SubscriptionQuota[]> {
 	const key = memoryKey(id, connection.id);
-	const known = memory.get(key) ?? { at: 0, quotas: [] };
+	const known: Remembered = memory.get(key) ?? { at: 0, quotas: [] };
 	memory.set(key, known);
 	if (known.loading) return known.loading;
+	if (waiting && known.last && Date.now() - known.last.at < REUSE_MS)
+		return Promise.resolve(known.last.quotas);
 	if (known.quotas.length && Date.now() - known.at < REUSE_MS)
 		return Promise.resolve(known.quotas);
 	// Not the caller's signal: closing one window must not fail another one's
@@ -1125,16 +1132,30 @@ function connectionQuotas(
 		if (!reading.unreachable) Object.assign(known, { at: now, quotas });
 		return quotas;
 	};
-	known.loading = read().finally(() => {
-		known.loading = undefined;
-	});
+	known.loading = read()
+		.then((quotas) => {
+			known.last = { at: Date.now(), quotas };
+			return quotas;
+		})
+		.finally(() => {
+			known.loading = undefined;
+		});
 	return known.loading;
 }
 
+/**
+ * The limits of every connected account, answered once all providers did.
+ *
+ * With `partial` it answers at once and marks the accounts still being read as
+ * `pending`. The window then asks again with how many it is `waiting` for, and
+ * the answer comes as soon as there are fewer: a slow provider holds back only
+ * its own card.
+ */
 export async function loadSubscriptionQuotas(
 	integration: Integrations,
 	signal: AbortSignal,
 	memory: QuotaMemory = new Map(),
+	{ partial, waiting }: QuotasInput = {},
 ): Promise<SubscriptionQuota[]> {
 	const { data } = await integration.list(undefined, { signal });
 	const seen = new Set<string>();
@@ -1158,11 +1179,36 @@ export async function loadSubscriptionQuotas(
 				)
 					return [];
 				seen.add(memoryKey(id, connection.id));
-				return [connectionQuotas(integration, id, connection, memory)];
+				const read: { answer: SubscriptionQuota[]; done?: Promise<void> } = {
+					answer: [
+						{
+							providerID: id as SubscriptionQuota["providerID"],
+							account: connection.label,
+							connectionId: connection.id,
+							rows: [],
+							pending: true,
+						},
+					],
+				};
+				read.done = connectionQuotas(
+					integration,
+					id,
+					connection,
+					memory,
+					waiting !== undefined,
+				).then((quotas) => {
+					read.answer = quotas;
+					read.done = undefined;
+				});
+				return [read];
 			});
 		});
 	for (const key of memory.keys()) if (!seen.has(key)) memory.delete(key);
-	const quotas = await Promise.all(reads);
+	const pending = () => reads.flatMap(({ done }) => done ?? []);
+	// Remembered limits need no request and arrive before this timer.
+	await new Promise((resolve) => setTimeout(resolve));
+	const enough = partial ? (waiting ?? Number.POSITIVE_INFINITY) : 1;
+	while (pending().length >= enough) await Promise.race(pending());
 	signal.throwIfAborted();
-	return quotas.flat();
+	return reads.flatMap(({ answer }) => answer);
 }

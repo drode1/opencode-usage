@@ -33,6 +33,8 @@ const SubscriptionQuota = Schema.Struct({
 	/** Provider account id, such as chatgpt_account_id, when the provider reports one. */
 	accountId: Schema.optional(Schema.String),
 	rows: Schema.Array(QuotaRow),
+	/** Set while the provider has not answered yet, only for a `partial` request. */
+	pending: Schema.optional(Schema.Boolean),
 	/**
 	 * True when the provider has rate limit resets and the server can read them.
 	 * Older servers omit it; the window then assumes resets only for Codex.
@@ -78,6 +80,13 @@ const ResetInput = Schema.Struct({
 	creditId: Schema.String,
 });
 export type ResetInput = typeof ResetInput.Type;
+const QuotasInput = Schema.Struct({
+	/** Answer without waiting for every provider. Older servers ignore it and wait. */
+	partial: Schema.optional(Schema.Boolean),
+	/** With `partial`: answer once fewer accounts than this are pending. */
+	waiting: Schema.optional(Schema.Number),
+});
+export type QuotasInput = typeof QuotasInput.Type;
 const ModelPrice = Schema.Struct({
 	/** `provider/model`, as session stats report it. */
 	model: Schema.String,
@@ -98,7 +107,7 @@ const subscriptionRpc = (id: string) =>
 				output: Schema.toStandardSchemaV1(ResetResult),
 			},
 			quotas: {
-				input: Schema.toStandardSchemaV1(Schema.Struct({})),
+				input: Schema.toStandardSchemaV1(QuotasInput),
 				output: Schema.toStandardSchemaV1(Schema.Array(SubscriptionQuota)),
 			},
 			prices: {

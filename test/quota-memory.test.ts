@@ -206,3 +206,73 @@ it("reads the limits again after a reset was spent", async () => {
 	).toBe("applied");
 	expect(await w.load()).toEqual({ ...all(10), codex: [0, 0] });
 });
+
+it("answers a partial request at once and again as each provider does", async () => {
+	const w = world();
+	const holds = new Map<string, () => void>();
+	const answer = w.fetcher.getMockImplementation();
+	w.fetcher.mockImplementation(async (input, init) => {
+		const { host } = new URL(String(input));
+		await new Promise<void>((resolve) => {
+			const before = holds.get(host);
+			holds.set(host, () => {
+				before?.();
+				resolve();
+			});
+		});
+		return (answer as typeof fetch)(input, init);
+	});
+	const ask = async (waiting?: number) =>
+		Object.fromEntries(
+			(
+				await loadSubscriptionQuotas(w.integration, w.signal, w.memory, {
+					partial: true,
+					...(waiting === undefined ? {} : { waiting }),
+				})
+			).map(({ account, rows, pending }) => [
+				account,
+				pending ? "pending" : rows.map((row) => row.usedPercent),
+			]),
+		);
+	expect(await ask()).toEqual({
+		codex: "pending",
+		cursor: "pending",
+		claude: "pending",
+		go: "pending",
+	});
+	const next = ask(4);
+	await vi.waitFor(() => expect(holds.has("opencode.ai")).toBe(true));
+	holds.get("opencode.ai")?.();
+	expect(await next).toEqual({
+		codex: "pending",
+		cursor: "pending",
+		claude: "pending",
+		go: [10],
+	});
+	// A provider that failed counts as answered: the window must not wait for it
+	// again, and nobody is asked twice.
+	w.down.set("cursor.com", "network");
+	w.down.set("api2.cursor.sh", "network");
+	const failing = ask(3);
+	holds.get("cursor.com")?.();
+	await vi.waitFor(() => expect(holds.has("api2.cursor.sh")).toBe(true));
+	holds.get("api2.cursor.sh")?.();
+	expect(await failing).toEqual({
+		codex: "pending",
+		claude: "pending",
+		go: [10],
+	});
+	const asked = w.fetcher.mock.calls.length;
+	const last = ask(1);
+	holds.get("chatgpt.com")?.();
+	holds.get("api.anthropic.com")?.();
+	await vi.waitFor(() =>
+		expect(w.fetcher.mock.calls.length).toBeGreaterThan(asked),
+	);
+	holds.get("api.anthropic.com")?.();
+	expect(await last).toEqual({ codex: [10, 10], claude: [10], go: [10] });
+	const hosts = w.fetcher.mock.calls.map(
+		([input]) => new URL(String(input)).host,
+	);
+	expect(hosts.filter((host) => host === "cursor.com")).toHaveLength(1);
+});

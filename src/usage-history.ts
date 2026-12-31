@@ -31,7 +31,9 @@ export const MAX_MESSAGES = 1024;
 // MAX_MESSAGES still bounds how many a page parses.
 export const MAX_CACHED = 16 * MAX_MESSAGES;
 const MAX_ROWS = 64;
-const SESSION_ROWS = 160;
+// What current windows ask for. Every account, model and day is a row, so 64 of
+// them end a page after a few days of work.
+const WIDE_ROWS = 160;
 const MAX_ID = 128;
 const MAX_REPLY = 64 * 1024;
 
@@ -274,18 +276,23 @@ export function readPage(
 	// Compactions can record spend without touching session.time_updated.
 	// session_message_session_time_created_id_idx covers this lookup.
 	const rowLimit =
-		!days && input.sessionRows === SESSION_ROWS ? SESSION_ROWS : MAX_ROWS;
+		(days ? input.accountRows : input.sessionRows) === WIDE_ROWS
+			? WIDE_ROWS
+			: MAX_ROWS;
 	const sessionLimit = days ? MAX_SESSIONS : rowLimit;
 	const totalsColumns = days
 		? ""
 		: `, cost, tokens_cache_read AS cached,
 		tokens_input AS inp, tokens_output AS out, tokens_reasoning AS reason, tokens_cache_write AS written`;
+	// The period is part of the query: otherwise every page of a long history
+	// spends its session limit on chats that are too old to count.
+	const updated = `max(time_updated, coalesce((SELECT max(time_created) FROM session_message
+			WHERE session_id=session_v2.id), time_updated))`;
 	const sessions =
 		db.prepare(`SELECT ${days ? identity : columns}, time_created AS created,
-		max(time_updated, coalesce((SELECT max(time_created) FROM session_message
-			WHERE session_id=session_v2.id), time_updated)) AS updated,
-		fork_session_id IS NOT NULL AS fork${totalsColumns}
+		${updated} AS updated, fork_session_id IS NOT NULL AS fork${totalsColumns}
 		FROM session_v2 WHERE rowid <= ? ${days ? "" : "AND project_id=?"}
+		AND time_created < ? AND ${updated} >= ?
 		ORDER BY rowid DESC LIMIT ${sessionLimit}`);
 	const messages = db.prepare(
 		misses
@@ -348,14 +355,13 @@ export function readPage(
 			replyBytes += Buffer.byteLength(JSON.stringify(item)) + 256;
 		return replyRows <= rowLimit && replyBytes < MAX_REPLY - 512;
 	}
-	const page = sessions.all(row, ...(days ? [] : [project]));
+	const page = sessions.all(row, ...(days ? [] : [project]), to, from);
 	for (const session of page) {
 		signal.throwIfAborted();
 		if (session.n !== row) seq = -1;
 		row = Number(session.n);
 		const created = Number(session.created);
 		const updated = Number(session.updated);
-		if (created >= to || updated < from) continue;
 		if (!identifier(session.id)) {
 			partial = true;
 			continue;
@@ -470,7 +476,7 @@ export function readPage(
 			if (!Array.isArray(fields))
 				throw new SyntaxError("invalid usage metrics");
 			const [
-				completed,
+				,
 				status,
 				providerID,
 				rawCredential,
@@ -490,11 +496,9 @@ export function readPage(
 			}
 			if (compact && (status === "running" || (days && status !== "completed")))
 				continue;
-			const at = compact ? m.created : (completed ?? m.created);
-			if (!Number.isSafeInteger(at) || at < 0) {
-				partial = true;
-				continue;
-			}
+			// The day an answer started, as OpenCode's own statistics count it: both
+			// stand side by side in the window.
+			const at = Number(m.created);
 			if (at < from || at >= to) continue;
 			// Failed and unfinished requests record no usage, so nothing is lost.
 			// A successful one without usage still makes the page partial.

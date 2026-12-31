@@ -11,6 +11,8 @@ const Input = Schema.Struct({
 	cursor: Schema.optional(Cursor),
 	/** Older windows reject session pages with more than 64 rows. */
 	sessionRows: Schema.optional(Schema.Number),
+	/** The same for account pages. */
+	accountRows: Schema.optional(Schema.Number),
 });
 const Page = Schema.Struct({
 	status: Schema.Literals(["ok", "partial", "unavailable"]),

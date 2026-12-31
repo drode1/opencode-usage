@@ -99,9 +99,10 @@ it("uses project, archive, active descendants and [from,to) without duplicating 
 	});
 	message("fork", "assistant", start + 2, fields);
 	for (const at of [start - 1, start, now - 1, now]) {
-		message("root", "assistant", at - 1, {
+		// An answer counts when it started, even if it ended in the next period.
+		message("root", "assistant", at, {
 			...fields,
-			time: { completed: at },
+			time: { completed: at + 1 },
 		});
 		message("root", "compaction", at, {
 			...fields,
