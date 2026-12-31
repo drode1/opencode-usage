@@ -23,7 +23,11 @@ A usage plugin for OpenCode: the **Usage** window in OpenCode Desktop and a serv
 
 Usage without an account ID appears separately for providers with subscriptions. **Refresh** retries a failed load once loading stops. A completed scan with incomplete data keeps its known totals. A failed or unfinished request with no tokens and no cost does not mark the data as incomplete. A successful reply without usage, such as an imported one, does.
 
-For up to five minutes, the window reuses up to four small scans (4096 aggregate rows total) and one larger session list (up to 25,000 rows). Changing the period replaces the large list. The window discards the snapshot when the server, directory, project, session, local day or UTC offset changes, or when it detects a different set of subscription accounts. No message bodies are cached. The server asks the limit providers at most once a minute per account for all windows and folders. While a provider does not answer (network error, 5xx or 429), its account keeps the last limits for up to 15 minutes. Reopening the panel shows the previous result at once, marked as earlier data, and refreshes it in the background.
+**Opening the window.** It draws what it showed last and reads everything again behind it. A line on top says when the shown numbers were read until the new ones arrive. The last view is kept in the app's own storage (`last-view`), so it is there after a restart too: account labels, limits, daily totals and list prices, no message text and no chat titles. It is a throwaway copy with a format version; another version is ignored. After midnight the saved totals are not shown, because "today" would mean yesterday.
+
+Each account appears as soon as its provider answers, so a slow or hanging one holds back only its own card. The server asks the limit providers at most once a minute per account for all windows and folders. While a provider does not answer (network error, 5xx or 429), its account keeps the last limits for up to 15 minutes. Today's totals are read on every opening. Finished days are read again after ten minutes, so usage of a deleted or imported chat can lag that long; account cards count the history anew each time.
+
+The window keeps up to four small scans (4096 aggregate rows total) and one larger session list (up to 25,000 rows). Changing the period replaces the large list. Accounts are counted over all projects, so every chat and folder of a server shares their scan.
 
 The server plugin keeps the numbers it extracts from message records in its own `usage-cache.db` beside `opencode.db` (mode 0600), so later scans parse only new and changed records. It holds record and session IDs, connection IDs, model names, token counts and cost, but no message text. `opencode.db` is only read and remains the source of the totals, so deleted sessions still drop out of them. The file can be deleted at any time; a damaged one is removed and rebuilt.
 
@@ -53,6 +57,7 @@ OpenCode installs the package from the repository without manual cloning. The pa
 ## The window
 
 - **Providers:** a card for each connection with its limits, cost, tokens and a two-week trend. Each limit shows the date its window ends and the time left until then.
+- **Models:** tokens of each model in millions for today, yesterday, the last 7 days or the last 30 days, both with today. Days start at local midnight, and an answer belongs to the day it started. The total is input, output with reasoning, cache reads and cache writes. A model used through several providers is one row; models without tokens are not listed.
 - **Sessions:** tokens, cache and cost of each session for the chosen period.
 - **Activity:** the days of the past year when models worked.
 - **Icons with a tooltip:** an explanation is a plain info icon, incomplete data is a yellow triangle, an error is a red cross. Hover over an icon to read its text, or press it to keep the text open. The icon beside **Rate Limit Resets** lists the resets and their dates, and the one on the Grok Bot card says what Grok Bot does not report.
