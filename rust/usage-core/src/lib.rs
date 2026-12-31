@@ -13,14 +13,6 @@ pub struct DollarRow {
     pub spent: f64,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct RollupRow {
-    pub provider: String,
-    pub tokens: f64,
-    pub cached: f64,
-    pub cost: f64,
-}
-
 pub fn percentage(value: f64) -> Option<Percentage> {
     if !value.is_finite() || value < 0.0 {
         return None;
@@ -67,29 +59,6 @@ pub fn dollar_row(
     })
 }
 
-pub fn provider_rollup(rows: &[RollupRow]) -> Vec<RollupRow> {
-    let mut totals: Vec<RollupRow> = Vec::new();
-    for row in rows {
-        if let Some(total) = totals
-            .iter_mut()
-            .find(|total| total.provider == row.provider)
-        {
-            total.tokens += row.tokens;
-            total.cached += row.cached;
-            total.cost += row.cost;
-        } else {
-            totals.push(row.clone());
-        }
-    }
-    totals.sort_by(|left, right| {
-        right
-            .tokens
-            .partial_cmp(&left.tokens)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    totals
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,40 +92,6 @@ mod tests {
                 remaining: 25.78,
                 spent: 24.22,
             })
-        );
-    }
-
-    #[test]
-    fn rolls_up_providers_in_descending_token_order() {
-        let rows = provider_rollup(&[
-            RollupRow {
-                provider: "b".into(),
-                tokens: 10.0,
-                cached: 2.0,
-                cost: 0.5,
-            },
-            RollupRow {
-                provider: "a".into(),
-                tokens: 20.0,
-                cached: 3.0,
-                cost: 0.25,
-            },
-            RollupRow {
-                provider: "b".into(),
-                tokens: 5.0,
-                cached: 1.0,
-                cost: 0.125,
-            },
-        ]);
-        assert_eq!(rows[0].provider, "a");
-        assert_eq!(
-            rows[1],
-            RollupRow {
-                provider: "b".into(),
-                tokens: 15.0,
-                cached: 3.0,
-                cost: 0.625,
-            }
         );
     }
 }
