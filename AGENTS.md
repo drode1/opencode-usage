@@ -1,28 +1,29 @@
-# AGENTS.md — opencode-usage
+# AGENTS.md - opencode-usage
 
-## Область проекта
+## Project scope
 
-Репозиторий содержит OpenCode-код плагина Usage: серверный пакет `src/opencode-server.ts` регистрирует RPC квот подписок, `plugins/usage-insights` — нативный плагин OpenCode Desktop на Psychoscript с TSX (контракт GUI `1.23`). OpenCode читает `.tsx` сам, шага сборки у экрана нет.
+The repository holds the OpenCode code of the Usage plugin: the server package `src/opencode-server.ts` registers the subscription quota RPC, and `plugins/usage-insights` is a native OpenCode Desktop plugin on Psychoscript with TSX (GUI contract `1.23`). OpenCode reads `.tsx` itself, the screen has no build step.
 
-Репозиторий только для OpenCode: точки входа других агентов, marketplace и чтение чужих сессий сюда не добавляйте.
+The repository is for OpenCode only: do not add entry points for other agents, a marketplace, or reading of other agents' sessions here.
 
-## Проверки
+## Checks
 
-Перед фиксацией запускайте:
+Before a commit, run:
 
 ```bash
 npm run check
 ```
 
-Агрегатор запускает lint, typecheck, сборку WASM, тесты и `version:check`. Тесты не должны собирать проект повторно. Типы экрана берутся из `@opencode/plugin` и проверяются в `npm run typecheck`; `npm run check:opencode` отдельно проверяет манифест и типы экрана, сеть ему не нужна. В Psychoscript нельзя `enum`, `namespace`, `#private` и поля в параметрах конструктора.
+The aggregator runs lint, typecheck, the WASM build, the tests, and `version:check`. The tests must not build the project again. The screen types come from `@opencode/plugin` and are checked in `npm run typecheck`; `npm run check:opencode` separately checks the manifest and the screen types and needs no network. Psychoscript does not allow `enum`, `namespace`, `#private`, or constructor parameter properties.
 
-## Версии и выпуск
+## Versions and release
 
-Используйте Semantic Versioning. Исправления ошибок и обратно совместимые исправления требуют PATCH; обратно совместимые возможности и добавления требуют MINOR; ломающие изменения, несовместимые миграции, полный редизайн и крупные изменения по решению оператора требуют MAJOR. Перед каждым выпуском определите и зафиксируйте причину выбранного повышения, обновите авторитетные манифесты версии, lockfile и метаданные выпуска и убедитесь, что версии тега, пакета и релиза совпадают. Укажите выбранное повышение и его причину в примечаниях к релизу. Изменения только в документации и внутренних тестах не меняют версию, если политика репозитория не требует иного.
+Use Semantic Versioning. Bug fixes and backward-compatible corrections require PATCH; backward-compatible features and additions require MINOR; breaking changes, incompatible migrations, a full redesign, and operator-designated large changes require MAJOR. Before every release, determine and record the bump rationale, update the authoritative version manifests, the lockfile, and the release metadata, and make sure that the tag, package, and release versions match. State the selected bump and its reason in the release notes. Documentation-only changes and internal test-only changes do not change the version unless repository policy says otherwise.
 
-Версия пакета, lockfile и `plugins/usage-insights/plugin.toml` синхронизируются через `.version-bump.json`. Release CI собирает `dist/` (в том числе `usage.wasm`) и добавляет её в коммит выпуска. Тег — только `vX.Y.Z`. Ветку `opencode-dist` не используйте.
+The package version, the lockfile, and `plugins/usage-insights/plugin.toml` are synchronized through `.version-bump.json`. Release CI builds `dist/` (including `usage.wasm`) and adds it to the release commit. The tag is only `vX.Y.Z`. Do not use the `opencode-dist` branch.
 
-Rust собирается закреплённым toolchain из `rust-toolchain.toml` с целью `wasm32-unknown-unknown`; `scripts/build-opencode-wasm.sh` не должен искать Docker или другой запасной toolchain.
+Rust is built with the pinned toolchain from `rust-toolchain.toml` for the target `wasm32-unknown-unknown`; `scripts/build-opencode-wasm.sh` must not look for Docker or another fallback toolchain.
 
-Основной репозиторий — Forgejo `e.remezov/opencode-usage`. Job `release` в `.forgejo/workflows/ci.yml` на push в `main` поднимает patch-версию, ставит тег и создаёт релиз. Для MINOR и MAJOR заранее задайте версию через `npm run version:bump -- X.Y.Z`. Коммит без выпуска помечайте `[skip ci]`. GitHub `drode1/opencode-usage` — зеркало: релиз там публикует `github-release.yml` по тегу. Напрямую в GitHub не отправляйте.
-- Сборка называется `bundle`. Не добавляй в `package.json` скрипты `build`, `prepare`, `prepack`, `install`, `preinstall`, `postinstall`: при установке из Git npm тогда запускает вложенный `npm install`, а OpenCode его не выполняет и не загружает плагин.
+The primary repository is Forgejo `e.remezov/opencode-usage`. On a push to `main`, the `release` job in `.forgejo/workflows/ci.yml` bumps the patch version, creates the tag, and creates the release. For MINOR and MAJOR, set the version in advance with `npm run version:bump -- X.Y.Z`. Mark a commit without a release with `[skip ci]`. GitHub `drode1/opencode-usage` is a mirror: `github-release.yml` publishes the release there by tag. Do not push to GitHub directly.
+
+- The build script is named `bundle`. Do not add `build`, `prepare`, `prepack`, `install`, `preinstall` or `postinstall` to the `package.json` scripts: on an install from Git, npm then runs a nested `npm install`, and OpenCode does not run it and does not load the plugin.
