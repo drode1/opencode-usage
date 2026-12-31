@@ -7,12 +7,12 @@
 
 > **Disclaimer.** This is an independent plugin. It is not affiliated with, endorsed by or maintained by the OpenCode project or Anomaly.
 
-A usage plugin for OpenCode: the **Usage** window in OpenCode Desktop and a server RPC with subscription quotas for Cursor, Grok Bot, Codex, Claude and OpenCode. Go and Console limits are read per connection without changing the active workspace. Release tags `vX.Y.Z` point to a commit with the built `dist/usage.wasm`. The server uses the packaged Rust sidecar when a binary for the current platform is present and falls back to the built-in TypeScript implementation otherwise.
+A usage plugin for OpenCode: the **Usage** window in OpenCode Desktop and a server RPC with subscription quotas for Cursor, Grok Bot, Codex, Claude and OpenCode. Go and Console limits are read per connection without changing the active workspace. Release tags `vX.Y.Z` point to a commit with the built `dist/usage.wasm`. They hold no Rust sidecar yet, so an installed version counts limits in TypeScript; the sidecar runs only where you build it.
 
 ## Requirements
 
 - **Usage window:** OpenCode Desktop 2.6.7 or newer (GUI contract 1.23).
-- **Quotas on the server:** OpenCode 2.x. Nothing else to install: without a Rust sidecar for the platform the bundled TypeScript does the same work.
+- **Quotas on the server:** OpenCode 2.x. Nothing else to install.
 - **Development:** Node.js 26, npm and the Rust toolchain from `rust-toolchain.toml` with `wasm32-unknown-unknown`.
 
 ## How it counts
@@ -23,7 +23,7 @@ A usage plugin for OpenCode: the **Usage** window in OpenCode Desktop and a serv
 
 Usage without an account ID appears separately for providers with subscriptions. **Refresh** retries a failed load once loading stops. A completed scan with incomplete data keeps its known totals. A failed or unfinished request with no tokens and no cost does not mark the data as incomplete. A successful reply without usage, such as an imported one, does.
 
-For up to five minutes, the window reuses up to four small scans (4096 aggregate rows total) and one larger session list (up to 25,000 rows). Changing the period replaces the large list. The window discards the snapshot when the server, directory, project, session, local day or UTC offset changes, or when it detects a different set of subscription accounts. No message bodies are cached. Reopening the panel shows the previous result at once, marked as earlier data, and refreshes it in the background.
+For up to five minutes, the window reuses up to four small scans (4096 aggregate rows total) and one larger session list (up to 25,000 rows). Changing the period replaces the large list. The window discards the snapshot when the server, directory, project, session, local day or UTC offset changes, or when it detects a different set of subscription accounts. No message bodies are cached. The server asks the limit providers at most once a minute per account for all windows and folders. While a provider does not answer (network error, 5xx or 429), its account keeps the last limits for up to 15 minutes. Reopening the panel shows the previous result at once, marked as earlier data, and refreshes it in the background.
 
 The server plugin keeps the numbers it extracts from message records in its own `usage-cache.db` beside `opencode.db` (mode 0600), so later scans parse only new and changed records. It holds record and session IDs, connection IDs, model names, token counts and cost, but no message text. `opencode.db` is only read and remains the source of the totals, so deleted sessions still drop out of them. The file can be deleted at any time; a damaged one is removed and rebuilt.
 
@@ -32,11 +32,11 @@ For an optional estimate, place `usage-estimate.json` beside `opencode.db` with 
 ## Contents
 
 - `plugins/usage-insights`: the Usage window, a native OpenCode Desktop plugin.
-- `src/opencode-server.ts`: OpenCode server package with the RPC `my-usage-subscriptions` and `@eremezov/opencode-usage.subscriptions` (methods `quotas` and `applyReset`).
-- `rust/usage.rs`: WASM aggregation of usage by model and provider.
-- `rust/usage-core`: Rust quota-normalization and provider-rollup core, packaged as a line-oriented stdio sidecar.
+- `src/opencode-server.ts`: OpenCode server package with the RPC `my-usage-subscriptions` and `@eremezov/opencode-usage.subscriptions` (methods `quotas`, `applyReset` and `prices`), and `my-usage-history` (method `page`).
+- `rust/usage.rs`: WASM aggregation of usage by model and provider. The release still builds it, but neither the window nor the server loads it.
+- `rust/usage-core`: Rust quota-normalization core, built as a line-oriented stdio sidecar.
 
-The server adapter keeps network access, provider response-shape extraction and RPC registration in TypeScript. Percentage and Cursor money normalization execute through the packaged Rust sidecar when available and use the equivalent TypeScript fallback otherwise. The existing WASM asset remains for compatibility with the current usage window contract.
+The server adapter keeps network access, provider response-shape extraction and RPC registration in TypeScript. Percentage and Cursor money normalization run in the Rust sidecar when a binary for the platform is present. Without one, or after its first failure, the same rules run in TypeScript.
 
 ## Install
 
