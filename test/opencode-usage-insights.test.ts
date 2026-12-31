@@ -629,6 +629,29 @@ function walk(node: OpenCodeNode, visit: (current: OpenCodeNode) => void) {
 	for (const child of node.children) walk(child, visit);
 }
 
+function find(node: OpenCodeNode, type: string): OpenCodeNode | undefined {
+	let found: OpenCodeNode | undefined;
+	walk(node, (current) => {
+		if (current.type === type) found ??= current;
+	});
+	return found;
+}
+
+function need(node: OpenCodeNode, type: string): OpenCodeNode {
+	const found = find(node, type);
+	if (!found) throw new Error(`No ${type} on screen`);
+	return found;
+}
+
+/** Chooses an option of the select by its label. */
+function choose(node: OpenCodeNode, label: string) {
+	const { options, onChange } = need(node, "select").props as {
+		options: { value: string; label: string }[];
+		onChange: (event: { value?: string }) => void;
+	};
+	onChange({ value: options.find((option) => option.label === label)?.value });
+}
+
 function textValues(node: OpenCodeNode): string[] {
 	const values: string[] = [];
 	walk(node, (current) => {
@@ -1132,52 +1155,64 @@ it("counts tokens per model for each period by local days", async () => {
 		modelNames: { a: "Model A" },
 	});
 	pressButton(await draw(), "Models");
-	const shown = async (period?: string) => {
-		if (period) pressButton(await draw(), period);
-		const [all, list] = cards(await draw());
-		const rows = list.children.map((row) => {
-			const [name, total] = textValues(row);
-			return `${name} ${total}`;
-		});
-		return { all: textValues(all), rows, list: textValues(list) };
+	/** Every row of the table as it reads: name, then its numbers. */
+	const shown = async (period?: string, width = 900) => {
+		if (period) choose(await draw(), period);
+		const { columns, rows } = need(await draw(width), "table").props as {
+			columns: { key: string }[];
+			rows: Record<string, string>[];
+		};
+		return rows.map((row) =>
+			columns.map(({ key }) => row[key] ?? "").join(" "),
+		);
 	};
-	const first = await shown();
-	expect(first.rows).toEqual(["Model A 9.00M", "tiny <0.0001M"]);
-	expect(first.list).toContain("openai, x");
-	expect(first.list).toContain("in 1.00 · out 2.00 · cache 6.00");
-	expect(first.all).toEqual([
-		"All models",
-		...["Total", "9.00M", "Input", "1.00M", "Output", "2.00M"],
-		...["Cache read", "5.00M", "Cache write", "1.00M"],
+	expect(await shown()).toEqual([
+		"All models  1.00 2.00 5.00 1.00 9.00",
+		"Model A openai, x 1.00 2.00 5.00 1.00 9.00",
+		"tiny x <0.01 0 0 0 <0.01",
 	]);
-	expect((await shown("Yesterday")).rows).toEqual(["b 3.00M"]);
-	const week = await shown("Week");
-	expect(week.rows).toEqual([
-		"Model A 9.00M",
-		"b 4.00M",
-		"c 1.00M",
-		"tiny <0.0001M",
+	expect(await shown("Yesterday")).toEqual([
+		"All models  3.00 0 0 0 3.00",
+		"b x 3.00 0 0 0 3.00",
 	]);
-	const month = await shown("Month");
-	expect(month.rows).toEqual([
-		"d 12.3M",
-		"c 11.0M",
-		"Model A 9.00M",
-		"b 4.00M",
-		"tiny <0.0001M",
+	const totals = (rows: string[]) =>
+		rows.map((row) => row.replace(/^(\S+).* (\S+)$/, "$1 $2"));
+	expect(totals(await shown("Week"))).toEqual([
+		"All 14.00",
+		"Model 9.00",
+		"b 4.00",
+		"c 1.00",
+		"tiny <0.01",
+	]);
+	const month = totals(await shown("Month"));
+	expect(month.slice(1)).toEqual([
+		"d 12.34",
+		"c 11.00",
+		"Model 9.00",
+		"b 4.00",
+		"tiny <0.01",
 	]);
 	// The same as one count over the whole period.
 	const recount = answered
 		.filter(({ at }) => at >= today - 29 * day)
 		.reduce((sum, { tokens }) => sum + tokens.reduce((a, b) => a + b), 0);
-	expect(month.all[2]).toBe(`${(recount / 1e6).toFixed(1)}M`);
+	expect(month[0]).toBe(`All ${(recount / 1e6).toFixed(2)}`);
+	// Less room: one column for the cache, the provider beside the name.
+	expect((await shown("Today", 600))[1]).toBe(
+		"Model A · openai, x 1.00 2.00 6.00 9.00",
+	);
+	const narrow = await draw(320);
+	expect(find(narrow, "table")).toBeUndefined();
+	expect(textValues(narrow).join(" ")).toContain(
+		"Model A · openai, x 1.00 2.00 6.00 9.00",
+	);
 });
 
 it("says so when no model was used in the period", async () => {
 	const { draw } = createOpenCodeProviders({ quotas: [], stats: counted([]) });
 	pressButton(await draw(), "Models");
 	const tree = await draw();
-	expect(cards(tree)).toEqual([]);
+	expect(find(tree, "table")).toBeUndefined();
 	expect(textValues(tree)).toContain("No model usage in this period.");
 });
 
@@ -1387,6 +1422,9 @@ function createOpenCodeProviders(options: {
 		},
 		icon(id: string, props: Record<string, unknown> = {}) {
 			return opencodeNode("icon", { ...props, id });
+		},
+		table(props: Record<string, unknown>) {
+			return opencodeNode("table", props);
 		},
 		divider() {
 			return opencodeNode("divider");
@@ -1647,7 +1685,8 @@ function createOpenCodeProviders(options: {
 		Memo: (_key: string, _value: unknown, fn: () => unknown) => fn(),
 	};
 	const props = { directory: "/fixture", sessionId: session.id, width: 620 };
-	async function draw() {
+	async function draw(width = 620) {
+		props.width = width;
 		if (!render) throw new Error("My usage panel is not registered");
 		render(view, props);
 		await Promise.resolve();

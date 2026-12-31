@@ -135,11 +135,12 @@
 	"Output": "Output",
 	"Cache read": "Cache read",
 	"Cache write": "Cache write",
-	"{{n}}M": "{{n}}M",
-	"in {{input}} · out {{output}} · cache {{cache}}": "in {{input}} · out {{output}} · cache {{cache}}",
 	"Week is the last 7 days and month the last 30, with today.": "Week is the last 7 days and month the last 30, with today.",
 	"Days start at midnight in your time zone.": "Days start at midnight in your time zone.",
 	"The total is input, output with reasoning, cache reads and cache writes.": "The total is input, output with reasoning, cache reads and cache writes.",
 	"No model usage in this period.": "No model usage in this period.",
-	"Could not load model usage.": "Could not load model usage."
+	"Could not load model usage.": "Could not load model usage.",
+	"Cache": "Cache",
+	"Provider": "Provider",
+	"Millions of tokens": "Millions of tokens"
 }

@@ -1,7 +1,7 @@
 import plugin from "@opencode/plugin";
 import ui from "@opencode/ui";
 import { activityRanges, calendar, localDay } from "./activity";
-import { modelCards } from "./models";
+import { modelTable } from "./models";
 import { loadView, type Saved, type SavedViews, storeView } from "./saved";
 import { modelTotals } from "./stats";
 import type {
@@ -886,7 +886,7 @@ export default plugin.defineWindow((ctx) => {
 			<button text={text} variant="neutral" onPress={view.Handler(fn)} />
 		);
 		nodes.push(
-			<row gap={2} pad={2} fill="surface-2" radius={8} align="center">
+			<row gap={2} pad={2} fill="surface-2" radius={8} align="center" wrap>
 				{tabs.map(({ name, icon }) => (
 					<button
 						text={tr(name)}
@@ -1641,19 +1641,25 @@ export default plugin.defineWindow((ctx) => {
 			armResetCountdown(false);
 			nodes.push(
 				<row align="center" gap={4}>
-					<row gap={2} pad={2} fill="surface-2" radius={8} align="center">
-						{modelPeriods.map((name) => (
-							<button
-								text={tr(name)}
-								size="small"
-								variant={name === modelPeriod ? "contrast" : "ghost"}
-								onPress={view.Handler(() => {
-									modelPeriod = name;
-									changed.Fire();
-								})}
-							/>
-						))}
-					</row>
+					<select
+						key="model-period"
+						label={tr("Period")}
+						value={modelPeriod}
+						options={modelPeriods.map((value) => ({
+							value,
+							label: tr(value),
+						}))}
+						onChange={view.Handler((event) => {
+							const next = modelPeriods.find((value) => value === event.value);
+							if (next) {
+								modelPeriod = next;
+								changed.Fire();
+							}
+						})}
+					/>
+					<text size={12} color="text-weak">
+						{tr("Millions of tokens")}
+					</text>
 					{notesIcon("models", tr("Models"), [
 						info(
 							tr("Week is the last 7 days and month the last 30, with today."),
@@ -1683,9 +1689,10 @@ export default plugin.defineWindow((ctx) => {
 				const totals = modelTotals(rows);
 				if (totals.length)
 					nodes.push(
-						...modelCards(
+						modelTable(
 							tr,
 							totals,
+							width,
 							({ id, providers }) =>
 								providers.flatMap(
 									(provider) => models.Get(provider, id).modelName ?? [],

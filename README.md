@@ -57,7 +57,7 @@ OpenCode installs the package from the repository without manual cloning. The pa
 ## The window
 
 - **Providers:** a card for each connection with its limits, cost, tokens and a two-week trend. Each limit shows the date its window ends and the time left until then.
-- **Models:** tokens of each model in millions for today, yesterday, the last 7 days or the last 30 days, both with today. Days start at local midnight, and an answer belongs to the day it started. The total is input, output with reasoning, cache reads and cache writes. A model used through several providers is one row; models without tokens are not listed.
+- **Models:** a table with the input, output, cache and total of each model in millions of tokens, largest first, and all models together on top. A list chooses the period: today, yesterday, the last 7 days or the last 30 days, both with today. Days start at local midnight, and an answer belongs to the day it started. The total is input, output with reasoning, cache reads and cache writes; a narrow panel shows both kinds of cache as one number. A model used through several providers is one row; models without tokens are not listed.
 - **Sessions:** tokens, cache and cost of each session for the chosen period.
 - **Activity:** the days of the past year when models worked.
 - **Icons with a tooltip:** an explanation is a plain info icon, incomplete data is a yellow triangle, an error is a red cross. Hover over an icon to read its text, or press it to keep the text open. The icon beside **Rate Limit Resets** lists the resets and their dates, and the one on the Grok Bot card says what Grok Bot does not report.

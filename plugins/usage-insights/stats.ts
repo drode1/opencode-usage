@@ -45,15 +45,17 @@ export function modelTotals(ranges: readonly StatsModel[][]): ModelTotal[] {
 	);
 }
 
-/** Tokens in millions, with enough digits that a small count does not read as zero. */
-export function millions(tokens: number) {
+/**
+ * Tokens in millions. `aligned` keeps two decimals, so that a column of numbers
+ * lines up; otherwise large ones drop them to stay short.
+ */
+export function millions(tokens: number, aligned: boolean) {
 	if (!(tokens > 0)) return "0";
 	const value = tokens / 1e6;
-	const digits =
-		value >= 100 ? 0 : value >= 10 ? 1 : value >= 1 ? 2 : value >= 0.01 ? 3 : 4;
-	const text = value.toFixed(digits);
-	if (Number(text) === 0) return "<0.0001";
-	return text.replace(/^\d+/, (whole) =>
-		whole.replace(/\B(?=(\d{3})+$)/g, ","),
-	);
+	// A small count must not read as none.
+	if (value < 0.01) return "<0.01";
+	const digits = aligned || value < 10 ? 2 : value < 100 ? 1 : 0;
+	return value
+		.toFixed(digits)
+		.replace(/^\d+/, (whole) => whole.replace(/\B(?=(\d{3})+$)/g, ","));
 }
