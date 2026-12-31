@@ -116,3 +116,42 @@ it("prefers the matching configured tier, then fills only missing prices from th
 		vi.unstubAllGlobals();
 	}
 });
+
+it("keeps the catalog request alive when the window that asked first is closed", async () => {
+	vi.resetModules();
+	const { usagePrices } = await import("../src/model-prices.js");
+	let answer = () => {};
+	const fetch = vi.fn(
+		(_url: string, { signal }: RequestInit) =>
+			new Promise((resolve, reject) => {
+				signal?.addEventListener("abort", () => reject(signal.reason));
+				answer = () =>
+					resolve(
+						Response.json({
+							openai: { models: { gpt: { cost: { input: 3, output: 5 } } } },
+						}),
+					);
+			}),
+	);
+	vi.stubGlobal("fetch", fetch);
+	try {
+		const registry = {
+			list: async () => ({ data: [] }),
+		} as unknown as Parameters<typeof usagePrices>[0];
+		const closed = new AbortController();
+		const first = usagePrices(registry, ["openai/gpt"], closed.signal);
+		const second = usagePrices(
+			registry,
+			["openai/gpt"],
+			new AbortController().signal,
+		);
+		await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+		closed.abort(Error("closed"));
+		answer();
+		await expect(first).rejects.toThrow("closed");
+		expect(await second).toMatchObject([{ model: "openai/gpt", input: 3 }]);
+		expect(fetch).toHaveBeenCalledTimes(1);
+	} finally {
+		vi.unstubAllGlobals();
+	}
+});

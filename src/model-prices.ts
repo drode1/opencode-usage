@@ -76,10 +76,11 @@ export function pickPrice(catalog: Catalog, key: string): Rate | undefined {
 	return best?.price;
 }
 
-async function load(signal: AbortSignal): Promise<Catalog> {
+// Shared by all callers, so no caller's signal may stop it.
+async function load(): Promise<Catalog> {
 	const response = await fetch(CATALOG, {
 		redirect: "error",
-		signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+		signal: AbortSignal.timeout(20_000),
 	});
 	if (!response.ok) throw Error(`models.dev ${response.status}`);
 	return indexCatalog(await response.json());
@@ -93,7 +94,7 @@ export async function modelPrices(
 	if (!cached || Date.now() - cached.at > TTL) {
 		const entry = {
 			at: Date.now(),
-			catalog: load(signal).catch((error) => {
+			catalog: load().catch((error) => {
 				if (cached === entry) cached = undefined;
 				throw error;
 			}),
@@ -101,6 +102,7 @@ export async function modelPrices(
 		cached = entry;
 	}
 	const catalog = await cached.catalog;
+	signal.throwIfAborted();
 	return [...new Set(models)].flatMap((model) => {
 		const price = pickPrice(catalog, model);
 		return price ? [{ model, ...price }] : [];
