@@ -11,6 +11,18 @@ function views(ui: object) {
 	return { ...module, ...localized(plain) } as unknown;
 }
 
+/** The app's store: what one window saved is there for the next one. */
+function memoryStore() {
+	const values = new Map<string, unknown>();
+	return {
+		values,
+		Value: (name: string, initial: unknown) => ({
+			Get: () => structuredClone(values.get(name) ?? initial),
+			Set: (value: unknown) => values.set(name, structuredClone(value)),
+		}),
+	};
+}
+
 function activity() {
 	return loadGui("activity") as {
 		activityRanges: (
@@ -187,6 +199,8 @@ it("зарегистрированная панель читает истори�
 				format === "dateTime" ? String(at) : "fixture date",
 		},
 		Layout: { OpenPanel: (_id: string, opts: object) => opens.push(opts) },
+		Store: memoryStore(),
+		Models: { Get: () => ({}) },
 		Sessions: {
 			Routed: () => session,
 			Get: () => session,
@@ -411,7 +425,7 @@ it("зарегистрированная панель читает истори�
 	expect(cells).toContain("Other provider");
 	buttons.get("Providers")?.();
 	for (const [state, text] of [
-		["error", "Could not update. Showing earlier data."],
+		["error", "Could not update. Showing data from fixture date 12:00."],
 		["empty", "No Go or Console quota data available."],
 		["signed-out", "No Go or Console quota data available."],
 	]) {
@@ -497,7 +511,7 @@ it("зарегистрированная панель читает истори�
 	expect(boxes.filter((b) => b.help).at(-1)?.help).toBe(
 		"01.03.2024\n10 model steps",
 	);
-	expect(cells.join(" ")).toContain("earlier data");
+	expect(cells.join(" ")).toContain("Showing data from");
 	await buttons.get("Use reset")?.();
 	expect(calls).toHaveLength(0);
 	confirm = true;
@@ -832,7 +846,7 @@ it("shows the previous result at once on reopen and refreshes it in the backgrou
 				},
 			}),
 	});
-	const banner = "Showing earlier data. Updating…";
+	const banner = `Showing data from D${now} 12:00. Updating…`;
 	await draw();
 	const first = textValues(await draw());
 	expect(first).not.toContain(banner);
@@ -860,6 +874,357 @@ it("shows the previous result at once on reopen and refreshes it in the backgrou
 	expect(fresh).toContain("$2.00 · 23 tokens");
 });
 
+const accountPage = (tokens: number, cost = 2) => ({
+	ok: true,
+	json: {
+		output: {
+			status: "ok",
+			sessions: [],
+			accounts: [
+				{
+					providerID: "openai",
+					credentialID: "conn-a",
+					model: "gpt",
+					day: 13,
+					input: tokens,
+					cost,
+				},
+			],
+		},
+	},
+});
+const answers = (output: unknown) => ({ ok: true, json: { output } });
+
+it("draws the last numbers at once after the app restarts and replaces them", async () => {
+	const store = memoryStore();
+	let now = Date.UTC(2026, 11, 10, 12);
+	const account = (used: number) =>
+		openaiAccount(
+			"one",
+			"conn-a",
+			"a",
+			[quotaRow("Codex", used, Date.UTC(2026, 11, 11))],
+			{
+				availableCount: 1,
+				connectionId: "conn-a",
+				accountId: "a",
+				entries: [{ id: "secret-credit", expiresAt: 0 }],
+			},
+		);
+	const before = createOpenCodeProviders({
+		store,
+		clock: () => now,
+		quotas: [account(40)],
+		history: () => accountPage(17),
+	});
+	await before.draw();
+	await before.draw();
+	// Only a fresh answer may offer a reset, so its id is not kept.
+	expect(JSON.stringify([...store.values])).not.toContain("secret-credit");
+	const saved = now;
+	now += 3600000;
+	let resources: "loading" | undefined = "loading";
+	let answer: (value: unknown) => void = () => {};
+	const after = createOpenCodeProviders({
+		store,
+		clock: () => now,
+		quotas: [],
+		resources: () => resources,
+		quotaRpc: () =>
+			new Promise((resolve) => {
+				answer = resolve;
+			}),
+		history: () => accountPage(23),
+	});
+	const first = textValues(await after.draw());
+	expect(first).toContain(`Showing data from D${saved} 12:00. Updating…`);
+	expect(first).toContain("Codex · 40% used");
+	expect(first).toContain("1 available");
+	expect(first).not.toContain("Use reset");
+	resources = undefined;
+	answer(answers([account(55)]));
+	const text = textValues(await after.draw());
+	expect(text).toContain("Codex · 55% used");
+	expect(text).toContain("$2.00 · 23 tokens");
+	expect(text).toContain("Use reset");
+	expect(text.join(" ")).not.toContain("Showing data from");
+});
+
+it("never shows yesterday's saved numbers as today's", async () => {
+	const store = memoryStore();
+	let now = Date.UTC(2026, 11, 10, 23, 59);
+	const window = (loading: boolean) =>
+		createOpenCodeProviders({
+			store,
+			clock: () => now,
+			quotas: [],
+			resources: () => (loading ? "loading" : undefined),
+			quotaRpc: async () =>
+				loading
+					? new Promise(() => {})
+					: answers([
+							openaiAccount("one", "conn-a", "a", [
+								quotaRow("Codex", 40, Date.UTC(2026, 11, 12)),
+							]),
+						]),
+			history: () => (loading ? new Promise(() => {}) : accountPage(17)),
+		});
+	const before = window(false);
+	await before.draw();
+	await before.draw();
+	now += 120000;
+	const text = textValues(await window(true).draw());
+	expect(text).toContain("Codex · 40% used");
+	expect(text.join(" ")).not.toContain("17 tokens");
+});
+
+it("ignores a saved view of another format", async () => {
+	const store = memoryStore();
+	const quotas = [openaiAccount("one", "conn-a", "a", [])];
+	const before = createOpenCodeProviders({ store, quotas });
+	await before.draw();
+	await before.draw();
+	const views = store.values.get("last-view") as Record<
+		string,
+		{ version: number }
+	>;
+	expect(Object.keys(views)).toEqual(["fixture-server"]);
+	views["fixture-server"].version++;
+	const after = createOpenCodeProviders({
+		store,
+		quotas: [],
+		quotaRpc: () => new Promise(() => {}),
+	});
+	const text = textValues(await after.draw());
+	expect(text.join(" ")).not.toContain("OpenAI (Codex)");
+	expect(text).toContain("Loading subscription quotas…");
+});
+
+it("shows each account as its provider answers, and one that never does holds nobody", async () => {
+	const quotaInputs: { waiting?: number }[] = [];
+	const reset = Date.UTC(2026, 11, 11);
+	const codex = openaiAccount("one", "conn-a", "a", [
+		quotaRow("Codex", 40, reset),
+	]);
+	const cursor = {
+		providerID: "cursor",
+		account: "two",
+		connectionId: "conn-c",
+		rows: [],
+	};
+	const waits: ((value: unknown) => void)[] = [];
+	const { draw } = createOpenCodeProviders({
+		quotas: [],
+		quotaInputs,
+		quotaRpc: () => new Promise((resolve) => waits.push(resolve)),
+		history: () => accountPage(17),
+	});
+	await draw();
+	waits[0](
+		answers([
+			{ ...codex, rows: [], pending: true },
+			{ ...cursor, pending: true },
+		]),
+	);
+	const waiting = cards(await draw());
+	expect(waiting.map(firstText)).toEqual([
+		"OpenAI (Codex) · one",
+		"Cursor · two",
+	]);
+	// The account's own usage does not wait for its limits.
+	expect(textValues(waiting[0])).toContain("$2.00 · 17 tokens");
+	expect(textValues(waiting[0])).toContain("Loading quotas…");
+	waits[1](answers([codex, { ...cursor, pending: true }]));
+	const [ready, slow] = cards(await draw());
+	expect(bars(ready)).toEqual(["Codex · 40% used"]);
+	expect(textValues(slow)).toContain("Loading quotas…");
+	expect(quotaInputs).toEqual([
+		{ partial: true },
+		{ partial: true, waiting: 2 },
+		{ partial: true, waiting: 1 },
+	]);
+	// It failed: the card goes, and nothing is asked again.
+	waits[2](answers([codex]));
+	expect(cards(await draw()).map(firstText)).toEqual(["OpenAI (Codex) · one"]);
+	expect(quotaInputs).toHaveLength(3);
+});
+
+interface Answered {
+	at: number;
+	provider: string;
+	model: string;
+	tokens: number[];
+}
+
+/** Session statistics counted from single answers, as the server does. */
+function counted(answered: Answered[], asked: number[][] = []) {
+	return (from: number, to: number, version: number) => {
+		asked.push([from, to, version]);
+		const models = answered
+			.filter(({ at }) => at >= from && at < to)
+			.map(
+				({
+					provider,
+					model,
+					tokens: [input, output, reason, read, write],
+				}) => ({
+					model: { providerID: provider, id: model },
+					tokens: {
+						input,
+						output,
+						reasoning: reason,
+						cache: { read, write },
+					},
+					cost: 0,
+					steps: 1,
+				}),
+			);
+		return { status: "ready", json: { data: { models } } };
+	};
+}
+
+it("counts tokens per model for each period by local days", async () => {
+	const hour = 3600000;
+	const day = 24 * hour;
+	// 01:30 on December 10 in UTC+3; UTC is still on December 9.
+	const now = Date.UTC(2026, 11, 9, 22, 30);
+	const today = Date.UTC(2026, 11, 9, 21);
+	const M = 1e6;
+	const answered: Answered[] = [
+		{ at: today, provider: "openai", model: "a", tokens: [M, 0, 0, 0, 0] },
+		{ at: now - 1, provider: "x", model: "a", tokens: [0, M, M, 5 * M, M] },
+		{ at: now - 1, provider: "x", model: "tiny", tokens: [30, 0, 0, 0, 0] },
+		{ at: now - 1, provider: "grok-bot", model: "g", tokens: [0, 0, 0, 0, 0] },
+		{ at: today - 1, provider: "x", model: "b", tokens: [2 * M, 0, 0, 0, 0] },
+		{ at: today - day, provider: "x", model: "b", tokens: [M, 0, 0, 0, 0] },
+		{ at: today - day - 1, provider: "x", model: "b", tokens: [M, 0, 0, 0, 0] },
+		{ at: today - 6 * day, provider: "x", model: "c", tokens: [M, 0, 0, 0, 0] },
+		{
+			at: today - 6 * day - 1,
+			provider: "x",
+			model: "c",
+			tokens: [9 * M, 0, 0, 0, 0],
+		},
+		{
+			at: today - 13 * day - 1,
+			provider: "x",
+			model: "c",
+			tokens: [M, 0, 0, 0, 0],
+		},
+		{
+			at: today - 29 * day,
+			provider: "x",
+			model: "d",
+			tokens: [12.34 * M, 0, 0, 0, 0],
+		},
+		{
+			at: today - 29 * day - 1,
+			provider: "x",
+			model: "d",
+			tokens: [500 * M, 0, 0, 0, 0],
+		},
+	];
+	const { draw } = createOpenCodeProviders({
+		quotas: [],
+		now,
+		offset: 3 * 3600,
+		stats: counted(answered),
+		modelNames: { a: "Model A" },
+	});
+	pressButton(await draw(), "Models");
+	const shown = async (period?: string) => {
+		if (period) pressButton(await draw(), period);
+		const [all, list] = cards(await draw());
+		const rows = list.children.map((row) => {
+			const [name, total] = textValues(row);
+			return `${name} ${total}`;
+		});
+		return { all: textValues(all), rows, list: textValues(list) };
+	};
+	const first = await shown();
+	expect(first.rows).toEqual(["Model A 9.00M", "tiny <0.0001M"]);
+	expect(first.list).toContain("openai, x");
+	expect(first.list).toContain("in 1.00 · out 2.00 · cache 6.00");
+	expect(first.all).toEqual([
+		"All models",
+		...["Total", "9.00M", "Input", "1.00M", "Output", "2.00M"],
+		...["Cache read", "5.00M", "Cache write", "1.00M"],
+	]);
+	expect((await shown("Yesterday")).rows).toEqual(["b 3.00M"]);
+	const week = await shown("Week");
+	expect(week.rows).toEqual([
+		"Model A 9.00M",
+		"b 4.00M",
+		"c 1.00M",
+		"tiny <0.0001M",
+	]);
+	const month = await shown("Month");
+	expect(month.rows).toEqual([
+		"d 12.3M",
+		"c 11.0M",
+		"Model A 9.00M",
+		"b 4.00M",
+		"tiny <0.0001M",
+	]);
+	// The same as one count over the whole period.
+	const recount = answered
+		.filter(({ at }) => at >= today - 29 * day)
+		.reduce((sum, { tokens }) => sum + tokens.reduce((a, b) => a + b), 0);
+	expect(month.all[2]).toBe(`${(recount / 1e6).toFixed(1)}M`);
+});
+
+it("says so when no model was used in the period", async () => {
+	const { draw } = createOpenCodeProviders({ quotas: [], stats: counted([]) });
+	pressButton(await draw(), "Models");
+	const tree = await draw();
+	expect(cards(tree)).toEqual([]);
+	expect(textValues(tree)).toContain("No model usage in this period.");
+});
+
+it("reads finished days once and today on every opening", async () => {
+	let now = Date.UTC(2026, 11, 10, 12);
+	const today = Date.UTC(2026, 11, 10);
+	const asked: number[][] = [];
+	const stats = counted(
+		[
+			{ at: today - 40, provider: "p", model: "m", tokens: [5, 0, 0, 0, 0] },
+			{
+				at: today - 20 * 86400000,
+				provider: "p",
+				model: "m",
+				tokens: [7, 0, 0, 0, 0],
+			},
+			{ at: today + 40, provider: "p", model: "m", tokens: [9, 0, 0, 0, 0] },
+		],
+		asked,
+	);
+	const { draw, open, close } = createOpenCodeProviders({
+		clock: () => now,
+		quotas: [],
+		connected: [{ id: "p", name: "P" }],
+		stats,
+	});
+	open();
+	const [card] = cards(await draw());
+	expect(textValues(card)).toEqual(
+		expect.arrayContaining(["— · 9 tokens", "— · 5 tokens", "— · 21 tokens"]),
+	);
+	// What the app's cache would fetch again: a path and version not seen yet.
+	const reads = () => new Set(asked.map((ask) => ask.join())).size;
+	expect(reads()).toBe(15);
+	close();
+	now += 61000;
+	open();
+	await draw();
+	expect(reads()).toBe(16);
+	expect(Math.max(...asked.map(([, to]) => to))).toBe(now);
+	close();
+	now += 600000;
+	open();
+	await draw();
+	expect(reads()).toBe(31);
+});
+
 it("keeps the accounts on screen when their quotas expire in an open panel", async () => {
 	let now = Date.UTC(2026, 11, 10, 12);
 	let slow = false;
@@ -882,9 +1247,10 @@ it("keeps the accounts on screen when their quotas expire in an open panel", asy
 	});
 	await draw();
 	slow = true;
+	const read = now;
 	now += 301000;
 	const text = textValues(await draw());
-	expect(text).toContain("Showing earlier data. Updating…");
+	expect(text).toContain(`Showing data from D${read} 12:00. Updating…`);
 	expect(text).toContain("Codex · 40% used");
 	expect(text).not.toContain("Loading subscription quotas…");
 });
@@ -934,11 +1300,12 @@ it("keeps the previous result and says so when the background refresh fails", as
 	await draw();
 	await draw();
 	close();
+	const read = now;
 	now += 301000;
 	broken = true;
 	await draw();
 	const text = textValues(await draw());
-	expect(text).toContain("Could not update. Showing earlier data.");
+	expect(text).toContain(`Could not update. Showing data from D${read} 12:00.`);
 	expect(text).toContain("Codex · 40% used");
 	expect(text).toContain("$2.00 · 17 tokens");
 	expect(text).toContain("Refresh");
@@ -973,6 +1340,11 @@ function createOpenCodeProviders(options: {
 	connected?: { id: string; name: string }[];
 	/** Extra rows of `/api/experimental/session/stats`. */
 	statsModels?: unknown[];
+	/** Answers `/api/experimental/session/stats` instead of the fixed rows. */
+	stats?: (from: number, to: number, version: number) => unknown;
+	store?: ReturnType<typeof memoryStore>;
+	modelNames?: Record<string, string>;
+	quotaInputs?: object[];
 }) {
 	const session = {
 		id: "fixture-session",
@@ -1035,7 +1407,7 @@ function createOpenCodeProviders(options: {
 					expect(path).toBe(
 						"/api/rpc/my-usage-subscriptions/quotas?location%5Bdirectory%5D=%2Ffixture",
 					);
-					expect(body).toEqual({ input: {} });
+					expect(body).toEqual({ input: { partial: true } });
 					expect(scope).toEqual({ server: session.serverId });
 					return options.quotaRetry?.();
 				}
@@ -1088,12 +1460,13 @@ function createOpenCodeProviders(options: {
 							json: { output: options.prices ?? [] },
 						}
 					);
+				options.quotaInputs?.push(input);
 				if (options.quotaRpc) return options.quotaRpc();
 				return { ok: true, json: { output: options.quotas } };
 			},
 			EncodeUri: (value: string) => encodeURIComponent(value),
 			OnEvent: () => ({ Connect() {} }),
-			Resource(path: string, _rev: number, scope: unknown) {
+			Resource(path: string, version: number, scope: unknown) {
 				const state = options.resources?.();
 				if (state) return { status: state };
 				const url = new URL(path, "https://fixture.invalid");
@@ -1132,7 +1505,11 @@ function createOpenCodeProviders(options: {
 							})),
 						},
 					};
-				if (url.pathname === "/api/experimental/session/stats")
+				if (url.pathname === "/api/experimental/session/stats") {
+					const range = ["from", "to"].map((key) =>
+						Number(url.searchParams.get(key)),
+					);
+					if (options.stats) return options.stats(range[0], range[1], version);
 					return {
 						status: "ready",
 						json: {
@@ -1165,6 +1542,7 @@ function createOpenCodeProviders(options: {
 							},
 						},
 					};
+				}
 				return { status: "loading" };
 			},
 		},
@@ -1191,6 +1569,12 @@ function createOpenCodeProviders(options: {
 		},
 		Tabs: { Open: () => {} },
 		Layout: { OpenPanel: () => {} },
+		Store: options.store ?? memoryStore(),
+		Models: {
+			Get: (_provider: string, id: string) => ({
+				modelName: options.modelNames?.[id],
+			}),
+		},
 		I18n: {
 			Locale: () => ({ id: language }),
 			Has: (key: string) => Object.hasOwn(catalogs[language], key),
@@ -1205,6 +1589,7 @@ function createOpenCodeProviders(options: {
 				format === "monthDayYear" ? `D${at}` : `T${at}`,
 		},
 	};
+	let header: ((view: unknown, props: object) => OpenCodeNode) | undefined;
 	let render: ((view: unknown, props: unknown) => OpenCodeNode) | undefined;
 	let closePanel: (() => void) | undefined;
 	let nextTimer = 1;
@@ -1213,7 +1598,10 @@ function createOpenCodeProviders(options: {
 		GetService: (name: keyof typeof services) => services[name],
 		CreateSignal: () => ({ Fire() {} }),
 		BindHotState() {},
-		AddSlot: () => ({ Refresh() {} }),
+		AddSlot(slot: { render: (view: unknown, props: object) => OpenCodeNode }) {
+			header = slot.render;
+			return { Refresh() {} };
+		},
 		AddPanel(panel: {
 			render: (view: unknown, props: unknown) => OpenCodeNode;
 			onClose: () => void;
@@ -1268,7 +1656,13 @@ function createOpenCodeProviders(options: {
 		await new Promise((resolve) => setImmediate(resolve));
 		return render(view, props);
 	}
-	return { draw, session, close: () => closePanel?.() };
+	/** Presses the button in the chat's header. */
+	function open() {
+		if (!header) throw new Error("No button in the chat header");
+		const button = header(view, { active: true, sessionId: session.id });
+		(button.props.onPress as () => void)();
+	}
+	return { draw, session, open, close: () => closePanel?.() };
 }
 
 it("сохраняет точные итоги 23 392 сессий и 75 МиБ сообщений при лимите кучи 64 МиБ", () => {
@@ -2051,15 +2445,16 @@ it("reuses completed scans, expires them and isolates servers", async () => {
 	expect(text).toContain("$2.00 · 17");
 	expect(text).not.toContain("$5.00");
 	expect(textValues(await draw())).not.toContain("Refresh");
+	// Accounts are counted over all projects: another chat needs no new scan.
 	session.id = "other-session";
-	await draw();
-	expect(calls).toHaveLength(3);
+	expect(textValues(await draw()).join(" ")).toContain("$2.00 · 17");
+	expect(calls).toHaveLength(2);
 	now += 301000;
 	await draw();
-	expect(calls).toHaveLength(4);
+	expect(calls).toHaveLength(3);
 	session.serverId = "another";
 	await draw();
-	expect(calls).toHaveLength(5);
+	expect(calls).toHaveLength(4);
 });
 
 it("retries a failed scan on a later render without caching the failure", async () => {

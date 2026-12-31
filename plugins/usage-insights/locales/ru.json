@@ -1,6 +1,4 @@
 {
-	"Showing earlier data. Updating…": "Показаны прежние данные. Обновление…",
-	"Could not update. Showing earlier data.": "Не удалось обновить. Показаны прежние данные.",
 	"Cursor is busy, retrying in {{seconds}} s": "Cursor перегружен, повтор через {{seconds}} с",
 	"panelDescription": "Расходы, активность и лимиты провайдеров",
 	"Unattributed": "Без привязки к аккаунту",
@@ -126,5 +124,22 @@
 	"A reset can be used once a limit is reached.": "Сброс можно использовать, когда лимит исчерпан.",
 	"Replies: {{n}}": "Ответов: {{n}}",
 	"Grok Bot reports no tokens or cost.": "Grok Bot не отдаёт токены и стоимость.",
-	"Limits are for the whole Grok Build account.": "Лимиты общие для всего аккаунта Grok Build."
+	"Limits are for the whole Grok Build account.": "Лимиты общие для всего аккаунта Grok Build.",
+	"Showing data from {{time}}. Updating…": "Данные от {{time}}. Обновление…",
+	"Could not update. Showing data from {{time}}.": "Не удалось обновить. Показаны данные от {{time}}.",
+	"Models": "Модели",
+	"Week": "Неделя",
+	"Month": "Месяц",
+	"All models": "Все модели",
+	"Total": "Всего",
+	"Output": "Вывод",
+	"Cache read": "Чтение кэша",
+	"Cache write": "Запись кэша",
+	"{{n}}M": "{{n}} млн",
+	"in {{input}} · out {{output}} · cache {{cache}}": "ввод {{input}} · вывод {{output}} · кэш {{cache}}",
+	"Week is the last 7 days and month the last 30, with today.": "Неделя это последние 7 дней, месяц это последние 30, вместе с сегодняшним.",
+	"Days start at midnight in your time zone.": "День начинается в полночь по вашему часовому поясу.",
+	"The total is input, output with reasoning, cache reads and cache writes.": "Всего это ввод, вывод вместе с размышлениями, чтение и запись кэша.",
+	"No model usage in this period.": "За этот период модели не использовались.",
+	"Could not load model usage.": "Не удалось загрузить расход по моделям."
 }

@@ -1,6 +1,9 @@
 import plugin from "@opencode/plugin";
 import ui from "@opencode/ui";
 import { activityRanges, calendar, localDay } from "./activity";
+import { modelCards } from "./models";
+import { loadView, type Saved, type SavedViews, storeView } from "./saved";
+import { modelTotals } from "./stats";
 import type {
 	Account,
 	AccountRow,
@@ -39,11 +42,13 @@ import {
 } from "./view";
 
 type Child = UiNode | null | undefined | false;
-type Tab = "Providers" | "Sessions" | "Activity";
+type Tab = "Providers" | "Models" | "Sessions" | "Activity";
 type Period = "today" | "7d" | "30d" | "month";
+type ModelPeriod = "Today" | "Yesterday" | "Week" | "Month";
 
 const tabs: { name: Tab; icon: string }[] = [
 	{ name: "Providers", icon: "tab-providers" },
+	{ name: "Models", icon: "tab-models" },
 	{ name: "Sessions", icon: "tab-sessions" },
 	{ name: "Activity", icon: "tab-activity" },
 ];
@@ -53,6 +58,14 @@ const periods: { value: Period; label: string }[] = [
 	{ value: "30d", label: "Last 30 days" },
 	{ value: "month", label: "This month" },
 ];
+const modelPeriods: ModelPeriod[] = ["Today", "Yesterday", "Week", "Month"];
+// Days with their own column in Usage Trend; the last one is today.
+const TREND_DAYS = 14;
+// Opening the window again after this time reads the numbers up to now.
+const FRESH_MS = 60000;
+// Finished days change only when a chat is deleted or imported.
+const PAST_DAYS_MS = 600000;
+const KEPT_READS = 100;
 // Grok Bot reports no tokens or cost, so its usage cards count replies instead.
 const GROK = "grok-bot";
 
@@ -71,6 +84,7 @@ interface HistoryInput {
 	to: number;
 	days?: number[];
 	sessionRows?: number;
+	accountRows?: number;
 }
 
 /** One scan of the history: project sessions, or accounts per day when `input.days` is set. */
@@ -170,7 +184,7 @@ async function loadHistory(
 				!response.ok ||
 				!["ok", "partial"].includes(data?.status) ||
 				!Array.isArray(rows) ||
-				rows.length > (input.sessionRows ?? 64)
+				rows.length > (input.sessionRows ?? input.accountRows ?? 64)
 			)
 				throw Error();
 			entry.partial ||= data.status === "partial";
@@ -288,7 +302,10 @@ interface Subscriptions {
 	owner: string;
 	directory: string;
 	at: number;
+	/** When `rows` were read. */
+	loadedAt: number;
 	rows?: Account[];
+	/** Some rows are from the previous read. */
 	stale: boolean;
 	error: string;
 	permissionDenied?: boolean;
@@ -301,6 +318,14 @@ interface Read<T> {
 	json?: T;
 	stale?: boolean;
 }
+
+interface Kept {
+	at: number;
+	json: unknown;
+}
+
+const accountId = (account: Account) =>
+	JSON.stringify([account.providerID, account.connectionId, account.account]);
 
 export default plugin.defineWindow((ctx) => {
 	const server = ctx.GetService("Server");
@@ -321,6 +346,8 @@ export default plugin.defineWindow((ctx) => {
 	}
 	const sessionTabs = ctx.GetService("Tabs");
 	const layout = ctx.GetService("Layout");
+	const models = ctx.GetService("Models");
+	const views = ctx.GetService("Store").Value<SavedViews>("last-view", {});
 	const changed = ctx.CreateSignal();
 	let selected: Record<string, Tab> = {};
 	const selectedDays: Record<string, string> = {};
@@ -328,6 +355,10 @@ export default plugin.defineWindow((ctx) => {
 	// Bumped by Refresh: history scanned before it is reloaded even if recent.
 	let generation = 0;
 	let period: Period = "7d";
+	let modelPeriod: ModelPeriod = "Today";
+	// The revision that last read the finished days, and when.
+	let pastRevision = 0;
+	let pastAt = 0;
 	let subscriptions: Subscriptions | undefined;
 	let accountKey = "";
 	let resetPending = false;
@@ -351,15 +382,16 @@ export default plugin.defineWindow((ctx) => {
 			now - subscriptions.at < (subscriptions.error ? 30000 : 300000)
 		)
 			return subscriptions;
+		// Accounts belong to the server, so another folder shows them at once too.
 		const previous =
-			subscriptions?.owner === owner && subscriptions.directory === directory
-				? subscriptions.rows
-				: undefined;
+			subscriptions?.owner === owner ? subscriptions.rows : undefined;
+		const loadedAt = subscriptions?.loadedAt ?? now;
 		const entry: Subscriptions = {
 			key,
 			owner,
 			directory,
 			at: now,
+			loadedAt: previous ? loadedAt : now,
 			rows: previous,
 			stale: !!previous,
 			error: "",
@@ -368,23 +400,24 @@ export default plugin.defineWindow((ctx) => {
 		subscriptions = entry;
 		// A cold server answers rpc.unavailable until the location's plugins have started, up to about 12 s.
 		let coldRetries = 15;
+		// Accounts whose provider has not answered yet.
+		let waiting: number | undefined;
 		function load(retry: boolean) {
 			if (subscriptions !== entry || revision !== entry.revision) return;
 			let request: Promise<ServerResponse>;
+			const input = { partial: true, ...(waiting ? { waiting } : {}) };
 			try {
 				request = retry
 					? server.RequestAsync(
 							"POST",
 							`/api/rpc/my-usage-subscriptions/quotas?location%5Bdirectory%5D=${server.EncodeUri(directory)}`,
-							{ input: {} },
+							{ input },
 							{ server: owner },
 						)
-					: server.RpcAsync(
-							"my-usage-subscriptions",
-							"quotas",
-							{},
-							{ server: owner, directory },
-						);
+					: server.RpcAsync("my-usage-subscriptions", "quotas", input, {
+							server: owner,
+							directory,
+						});
 			} catch (error) {
 				// Transport errors may contain credentials. Only show safe diagnostics.
 				finish(null, retry, error);
@@ -411,6 +444,24 @@ export default plugin.defineWindow((ctx) => {
 				entry.permissionDenied = true;
 				entry.error = tr("My usage requires server-write permission");
 			} else if (response?.ok && Array.isArray(rows)) {
+				const left = rows.filter((account) => account.pending).length;
+				// Until a provider answers, its card keeps the earlier limits.
+				entry.rows = rows.map((account) => {
+					const earlier =
+						account.pending &&
+						previous?.find((old) => accountId(old) === accountId(account));
+					return earlier ? { ...earlier, pending: true } : account;
+				});
+				entry.stale = entry.rows.some(
+					(account) => account.pending && account.rows.length,
+				);
+				if (left && left < (waiting ?? Number.POSITIVE_INFINITY)) {
+					waiting = left;
+					entry.at = system.Now();
+					changed.Fire();
+					load(retry);
+					return;
+				}
 				const next = JSON.stringify(
 					rows.map((a) => [
 						a.providerID,
@@ -419,10 +470,15 @@ export default plugin.defineWindow((ctx) => {
 						a.account,
 					]),
 				);
-				if (accountKey && next !== accountKey) resetSnapshot(system.Now());
+				// Another account: read the history again behind the shown numbers.
+				if (accountKey && next !== accountKey) {
+					generation++;
+					snapshot = 0;
+				}
 				accountKey = next;
-				entry.rows = rows;
+				entry.rows = rows.filter((account) => !account.pending);
 				entry.stale = false;
+				entry.loadedAt = system.Now();
 			} else if (
 				response?.json?.type === "rpc.unavailable" &&
 				coldRetries > 0
@@ -434,6 +490,10 @@ export default plugin.defineWindow((ctx) => {
 				setTimeout(() => load(true), 1000);
 				return;
 			} else {
+				entry.rows = entry.rows?.flatMap(({ pending, ...account }) =>
+					pending && !account.rows.length ? [] : [account],
+				);
+				entry.stale = !!entry.rows?.length;
 				const type = response?.json?.type;
 				entry.error = response?.ok
 					? tr("Invalid quota response")
@@ -497,13 +557,14 @@ export default plugin.defineWindow((ctx) => {
 	const periodOf = (value?: string) =>
 		periods.find((option) => option.value === value)?.value;
 	const count = (n: number) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+	let shownServer: string | undefined;
 	let snapshotKey = "";
 	let scan: Scan | undefined;
-	// One server/project/session. Retain only finished aggregates, never RPC
-	// pages or a failed continuation. An older snapshot is shown while it reloads.
+	// Retain only finished aggregates, never RPC pages or a failed continuation.
+	// An older snapshot is shown while it reloads.
 	const cached = new Map<string, Finished>();
 	// Last answers of the server reads, shown while their next version loads.
-	const kept = new Map<string, unknown>();
+	const kept = new Map<string, Kept>();
 	let largeSessions: (Finished & { key: string }) | undefined;
 	// RpcAsync cannot be interrupted. Drop retained rows immediately and keep
 	// only the latest selection while a previous request is settling.
@@ -557,14 +618,12 @@ export default plugin.defineWindow((ctx) => {
 		from: number,
 		days?: number[],
 	) {
-		const key = JSON.stringify([
-			owner,
-			directory,
-			session.id,
-			session.projectId,
-			from,
-			days,
-		]);
+		// Accounts are counted over all projects, so every chat shares one scan.
+		const key = JSON.stringify(
+			days
+				? [owner, from, days]
+				: [owner, directory, session.id, session.projectId, from],
+		);
 		if (
 			scan?.key === key &&
 			scan.input.to === snapshot &&
@@ -581,7 +640,7 @@ export default plugin.defineWindow((ctx) => {
 				sessionID: session.id,
 				from,
 				to: snapshot,
-				...(days ? { days } : { sessionRows: 160 }),
+				...(days ? { days, accountRows: 160 } : { sessionRows: 160 }),
 			},
 			rows: [],
 			offset: 0,
@@ -611,7 +670,8 @@ export default plugin.defineWindow((ctx) => {
 		return entry;
 	}
 
-	function resetSnapshot(now: number) {
+	/** Another server: drop everything and show what it had last. */
+	function switchServer(owner: string | undefined) {
 		cancelHistory();
 		cached.clear();
 		kept.clear();
@@ -620,7 +680,57 @@ export default plugin.defineWindow((ctx) => {
 		askedPrices.clear();
 		listPriceRequest = null;
 		priceFailed = false;
-		snapshot = now;
+		subscriptions = undefined;
+		accountKey = "";
+		savedKey = "";
+		const view = owner && loadView(views.Get(), owner);
+		if (!owner || !view) return;
+		for (const { slot, at, json } of view.reads) kept.set(slot, { at, json });
+		for (const price of view.prices) listPrices.set(price.model, price);
+		if (view.history)
+			cached.set(view.history.key, { ...view.history, generation: -1 });
+		subscriptions = {
+			key: "",
+			owner,
+			directory: "",
+			at: 0,
+			loadedAt: view.accountsAt,
+			rows: view.accounts,
+			stale: true,
+			error: "",
+			revision: -1,
+		};
+	}
+	let savedKey = "";
+	/** Keeps a finished Providers tab for the next start of the app. */
+	function save(owner: string, now: number, slots: Set<string>) {
+		const key = `${revision}:${snapshot}`;
+		if (savedKey === key) return;
+		savedKey = key;
+		const history: Saved["history"] =
+			scan?.complete && scan.input.days && scan.at
+				? {
+						key: scan.key,
+						rows: scan.rows.flatMap((row) => (isSession(row) ? [] : [row])),
+						status: scan.status,
+						at: scan.at,
+					}
+				: undefined;
+		const view = {
+			at: now,
+			accounts: subscriptions?.rows ?? [],
+			accountsAt: subscriptions?.loadedAt ?? now,
+			reads: [...slots].flatMap((slot) => {
+				const read = kept.get(slot);
+				return read ? [{ slot, ...read }] : [];
+			}),
+			history,
+			prices: [...listPrices.values()].flatMap((price) => price ?? []),
+		};
+		// Not inside the render that found everything loaded.
+		Promise.resolve().then(() =>
+			views.Set(storeView(views.Get(), owner, view)),
+		);
 	}
 	let snapshot = 0;
 	let rangeKey = "";
@@ -644,37 +754,47 @@ export default plugin.defineWindow((ctx) => {
 		const now = system.Now();
 		let resetTick = false;
 		const today = localDay(now, system.UtcOffset(now));
-		const stamp = JSON.stringify([
-			key,
-			session?.id,
-			session?.projectId,
-			today,
-			system.UtcOffset(now),
-		]);
-		if (stamp !== snapshotKey) {
-			resetSnapshot(now);
-			subscriptions = undefined;
-			accountKey = "";
-			snapshotKey = stamp;
-		} else if (now < snapshot || now - snapshot >= 300000) {
+		if (owner !== shownServer) {
+			switchServer(owner);
+			shownServer = owner;
+			snapshotKey = "";
+		}
+		const stamp = JSON.stringify([today, system.UtcOffset(now)]);
+		if (stamp !== snapshotKey || now < snapshot || now - snapshot >= 300000) {
 			cancelHistory();
 			snapshot = now;
 			askedPrices.clear();
 			priceFailed = false;
+			snapshotKey = stamp;
 		}
 		let updating = false;
 		let outdated = false;
-		function read<T>(path: string): Read<T> {
-			const res = server.Resource<T>(path, revision, { server: owner });
+		// When the oldest of the earlier numbers on screen was read.
+		let shownAt = now;
+		function earlier(at: number | undefined, failed: boolean) {
+			if (failed) outdated = true;
+			else updating = true;
+			if (at) shownAt = Math.min(shownAt, at);
+		}
+		const slots = new Set<string>();
+		function read<T>(path: string, version = revision): Read<T> {
+			const res = server.Resource<T>(path, version, { server: owner });
 			const slot = path.replace(`to=${snapshot}&`, "to=now&");
+			slots.add(slot);
+			const last = kept.get(slot);
 			if (res.status === "ready") {
-				kept.set(slot, res.json);
+				if (last?.json !== res.json) {
+					kept.delete(slot);
+					kept.set(slot, { at: now, json: res.json });
+					const oldest = kept.keys().next().value;
+					if (kept.size > KEPT_READS && oldest !== undefined)
+						kept.delete(oldest);
+				}
 				return res;
 			}
-			if (!kept.has(slot)) return res;
-			if (res.status === "error") outdated = true;
-			else updating = true;
-			return { status: "ready", json: kept.get(slot) as T, stale: true };
+			if (!last) return res;
+			earlier(last.at, res.status === "error");
+			return { status: "ready", json: last.json as T, stale: true };
 		}
 		function resource<T>(path: string) {
 			return owner && directory ? read<T>(path) : null;
@@ -693,6 +813,38 @@ export default plugin.defineWindow((ctx) => {
 			return midnight - system.UtcOffset(guess) * 1000;
 		}
 		const from = midnightAt(jump);
+		const offset = system.UtcOffset(snapshot);
+		const zoneMinutes = Math.abs(offset) / 60;
+		const zone =
+			offset === 0
+				? "UTC"
+				: `${offset < 0 ? "-" : "+"}${String(Math.floor(zoneMinutes / 60)).padStart(2, "0")}:${String(zoneMinutes % 60).padStart(2, "0")}`;
+		/** Every model's usage in a range, or nothing until it is known. */
+		function modelStats(from: number, to: number) {
+			if (!owner) return null;
+			pastAt ||= now;
+			const resource = read<Stats>(
+				`/api/experimental/session/stats?from=${from}&to=${to}&timezone=${server.EncodeUri(zone)}&tools=none`,
+				to === snapshot ? revision : pastRevision,
+			);
+			if (resource.status === "error") failed = true;
+			if (resource.status === "loading") pending = true;
+			const models = resource.json?.data?.models;
+			return resource.status === "ready" && Array.isArray(models)
+				? models
+				: null;
+		}
+		/** Usage of one day of the trend; the last index is today. */
+		const dayStats = (index: number) =>
+			index === TREND_DAYS - 1
+				? modelStats(midnightAt(0), snapshot)
+				: modelStats(
+						midnightAt(TREND_DAYS - 1 - index),
+						midnightAt(TREND_DAYS - 2 - index),
+					);
+		/** The rest of the last 30 days, before the trend. */
+		const olderStats = () =>
+			modelStats(midnightAt(29), midnightAt(TREND_DAYS - 1));
 		const project = session?.projectId;
 		if (!owner || !directory || !session || tab === "Activity") cancelHistory();
 		const nodes: Child[] = [];
@@ -760,8 +912,7 @@ export default plugin.defineWindow((ctx) => {
 			const limits: Limits | undefined =
 				limitsResource?.json?.data ?? limitsResource?.json;
 			const subs = owner && directory ? quotas(owner, directory, now) : null;
-			if (subs?.stale && subs.error) outdated = true;
-			else if (subs?.stale) updating = true;
+			if (subs?.stale) earlier(subs.loadedAt, !!subs.error);
 			function priceFor(model: string) {
 				if (
 					!askedPrices.has(model) &&
@@ -773,13 +924,6 @@ export default plugin.defineWindow((ctx) => {
 				return listPrices.get(model);
 			}
 			const missingPrices = new Set<string>();
-			const offset = system.UtcOffset(snapshot);
-			const zoneMinutes = Math.abs(offset) / 60;
-			const zone =
-				offset === 0
-					? "UTC"
-					: `${offset < 0 ? "-" : "+"}${String(Math.floor(zoneMinutes / 60)).padStart(2, "0")}:${String(zoneMinutes % 60).padStart(2, "0")}`;
-			const todayStart = midnightAt(0);
 			// Reported costs add up at once. Unreported ones keep tokens per model
 			// and are priced at render, so a price that loads later still applies.
 			function addStats(map: UsageMap, id: string, row: StatsModel) {
@@ -842,29 +986,25 @@ export default plugin.defineWindow((ctx) => {
 				}
 				return { cost, priced };
 			}
-			function providerStats(from: number, to: number) {
-				if (!owner) return null;
-				const statsPath = `/api/experimental/session/stats?from=${from}&to=${to}&timezone=${server.EncodeUri(zone)}&tools=none`;
-				const resource = read<Stats>(statsPath);
-				if (resource.status === "error") failed = true;
-				if (resource.status === "loading") pending = true;
-				const models = resource.json?.data?.models;
-				if (resource.status !== "ready" || !Array.isArray(models)) return null;
+			function providerStats(rows: StatsModel[] | null) {
+				if (!rows) return null;
 				const map: UsageMap = new Map();
-				for (const row of models) {
+				for (const row of rows) {
 					const id = row.model?.providerID;
-					if (!id) continue;
-					addStats(map, id, row);
+					if (id) addStats(map, id, row);
 				}
 				return map;
 			}
-			const trend = Array.from({ length: 14 }, (_, index) =>
-				index === 13
-					? providerStats(todayStart, snapshot)
-					: providerStats(midnightAt(13 - index), midnightAt(12 - index)),
+			// Today first: the server answers one request after another.
+			const daily = Array.from({ length: TREND_DAYS }, (_, index) =>
+				dayStats(TREND_DAYS - 1 - index),
+			).reverse();
+			const older = olderStats();
+			const trend = daily.map(providerStats);
+			const complete = older && daily.every((rows) => rows !== null);
+			const month = providerStats(
+				complete ? [...older, ...daily.flatMap((rows) => rows ?? [])] : null,
 			);
-
-			const month = providerStats(midnightAt(29), snapshot);
 			function weakText(text: string) {
 				return (
 					<text size={12} color="text-weak">
@@ -892,11 +1032,12 @@ export default plugin.defineWindow((ctx) => {
 				session: Session,
 				accounts: Account[],
 			) {
-				const days = Array.from({ length: 14 }, (_, i) => midnightAt(13 - i));
+				const days = Array.from({ length: TREND_DAYS }, (_, i) =>
+					midnightAt(TREND_DAYS - 1 - i),
+				);
 				const entry = history(owner, directory, session, midnightAt(29), days);
 				if (entry.retryAt && !entry.legacy) failed = true;
-				if (entry.stale) updating = true;
-				if (entry.outdated) outdated = true;
+				if (entry.stale || entry.outdated) earlier(entry.at, !!entry.outdated);
 				const month: UsageMap = new Map();
 				const daily = days.map((): UsageMap => new Map());
 				for (const row of entry.rows) {
@@ -948,7 +1089,15 @@ export default plugin.defineWindow((ctx) => {
 			);
 			// Older quota RPCs return only the connection label. Resolve it only
 			// when the integration exposes exactly one matching credential.
-			const accounts = (subs?.rows ?? []).map((account) => {
+			const known = (subs?.rows ?? []).filter(
+				(account) =>
+					// One OpenCode key may give a Go card, a Console card or none.
+					!account.pending ||
+					account.rows.length ||
+					!["opencode", "opencode-go"].includes(account.providerID),
+			);
+			if (subs?.rows?.some((account) => account.pending)) pending = true;
+			const accounts = known.map((account) => {
 				if (account.connectionId) return account;
 				const provider = integrations?.json?.data?.find(
 					(p) => p.id === account.providerID,
@@ -1188,7 +1337,11 @@ export default plugin.defineWindow((ctx) => {
 						: [];
 				// Keep partial-history state for aggregation and unavailable markers.
 				// Provider cards do not repeat it as a visible notice.
-				if (!supportsResets(account) && !account.resetCredits) return rows;
+				if (
+					(account.pending || !supportsResets(account)) &&
+					!account.resetCredits
+				)
+					return rows;
 				const bound = boundCredits(account);
 				const resetsRow = (
 					notes: Note[],
@@ -1321,7 +1474,7 @@ export default plugin.defineWindow((ctx) => {
 					resetsRow(
 						notes.map(info),
 						resetSummary(credits),
-						!!usable && !subs?.stale && useReset(usable),
+						!!usable && !subs?.stale && !account.pending && useReset(usable),
 					),
 				);
 				return rows;
@@ -1345,14 +1498,16 @@ export default plugin.defineWindow((ctx) => {
 								index,
 							),
 							providerIcon(account.providerID),
-							account.rows.map((row) =>
-								quotaBar(
-									i18n.Has(row.label) ? tr(row.label) : row.label,
-									row.usedPercent ?? 0,
-									resetLabel(row.resetsAt),
-									quotaAmount(row),
-								),
-							),
+							account.pending && !account.rows.length
+								? [loadingBar(tr("Loading quotas…"))]
+								: account.rows.map((row) =>
+										quotaBar(
+											i18n.Has(row.label) ? tr(row.label) : row.label,
+											row.usedPercent ?? 0,
+											resetLabel(row.resetsAt),
+											quotaAmount(row),
+										),
+									),
 							accountRows(account),
 							account.providerID === GROK &&
 								notesIcon(
@@ -1419,9 +1574,7 @@ export default plugin.defineWindow((ctx) => {
 				const others = providers.json.data.filter(
 					(provider) =>
 						connected.has(provider.integrationID ?? "") &&
-						!subs?.rows?.some(
-							(account) => account.providerID === provider.id,
-						) &&
+						!accounts.some((account) => account.providerID === provider.id) &&
 						!(provider.id === "opencode-go" && limits?.go) &&
 						!(provider.id === "opencode" && limits?.budgets?.length),
 				);
@@ -1475,6 +1628,75 @@ export default plugin.defineWindow((ctx) => {
 			)
 				line(tr("No Go or Console quota data available."));
 			armResetCountdown(resetTick);
+			if (
+				owner &&
+				directory &&
+				!pending &&
+				!updating &&
+				!listPriceRequest &&
+				(!scan || scan.settled)
+			)
+				save(owner, now, slots);
+		} else if (tab === "Models") {
+			armResetCountdown(false);
+			nodes.push(
+				<row align="center" gap={4}>
+					<row gap={2} pad={2} fill="surface-2" radius={8} align="center">
+						{modelPeriods.map((name) => (
+							<button
+								text={tr(name)}
+								size="small"
+								variant={name === modelPeriod ? "contrast" : "ghost"}
+								onPress={view.Handler(() => {
+									modelPeriod = name;
+									changed.Fire();
+								})}
+							/>
+						))}
+					</row>
+					{notesIcon("models", tr("Models"), [
+						info(
+							tr("Week is the last 7 days and month the last 30, with today."),
+						),
+						info(tr("Days start at midnight in your time zone.")),
+						info(
+							tr(
+								"The total is input, output with reasoning, cache reads and cache writes.",
+							),
+						),
+					])}
+				</row>,
+			);
+			const last = TREND_DAYS - 1;
+			const ranges =
+				modelPeriod === "Today"
+					? [dayStats(last)]
+					: modelPeriod === "Yesterday"
+						? [dayStats(last - 1)]
+						: Array.from(
+								{ length: modelPeriod === "Week" ? 7 : TREND_DAYS },
+								(_, index) => dayStats(last - index),
+							);
+			if (modelPeriod === "Month") ranges.push(olderStats());
+			const rows = ranges.flatMap((range) => (range ? [range] : []));
+			if (rows.length === ranges.length) {
+				const totals = modelTotals(rows);
+				if (totals.length)
+					nodes.push(
+						...modelCards(
+							tr,
+							totals,
+							({ id, providers }) =>
+								providers.flatMap(
+									(provider) => models.Get(provider, id).modelName ?? [],
+								)[0] ?? id,
+							({ id }, provider) =>
+								models.Get(provider, id).providerName ?? provider,
+						),
+					);
+				else line(tr("No model usage in this period."));
+			} else if (failed) failure("Could not load model usage.");
+			else loading(tr("Loading usage…"));
 		} else if (tab === "Sessions") {
 			armResetCountdown(false);
 			const projectScan =
@@ -1510,8 +1732,7 @@ export default plugin.defineWindow((ctx) => {
 			else {
 				const scan = projectScan;
 				if (scan.retryAt && !scan.legacy) failed = true;
-				if (scan.stale) updating = true;
-				if (scan.outdated) outdated = true;
+				if (scan.stale || scan.outdated) earlier(scan.at, !!scan.outdated);
 				if (scan.status === UNAVAILABLE)
 					nodes.push(messageLine("error", tr(UNAVAILABLE)));
 				else if (scan.status && scan.status !== PARTIAL)
@@ -1760,9 +1981,15 @@ export default plugin.defineWindow((ctx) => {
 				outdated
 					? messageLine(
 							"warning",
-							tr("Could not update. Showing earlier data."),
+							tr("Could not update. Showing data from {{time}}.", {
+								time: localTimestamp(shownAt),
+							}),
 						)
-					: loadingBar(tr("Showing earlier data. Updating…")),
+					: loadingBar(
+							tr("Showing data from {{time}}. Updating…", {
+								time: localTimestamp(shownAt),
+							}),
+						),
 			);
 		if (
 			failed &&
@@ -1785,13 +2012,20 @@ export default plugin.defineWindow((ctx) => {
 	function refresh() {
 		generation++;
 		snapshot = 0;
+		pastAt = 0;
 		reopen();
 	}
-	// Reopening reloads the server reads; history stays valid for its snapshot.
+	// Reopening reads everything again up to now, behind what is on screen.
 	function reopen() {
 		armResetCountdown(false);
 		cancelHistory();
 		revision++;
+		const now = system.Now();
+		if (now - snapshot >= FRESH_MS) snapshot = 0;
+		if (now - pastAt >= PAST_DAYS_MS) {
+			pastRevision = revision;
+			pastAt = now;
+		}
 		askedPrices.clear();
 		priceFailed = false;
 		listPriceRequest = null;

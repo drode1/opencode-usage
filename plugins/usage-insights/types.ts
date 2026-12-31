@@ -66,6 +66,8 @@ export interface Account {
 	connectionId?: string;
 	accountId?: string;
 	rows: QuotaRow[];
+	/** Its provider has not answered yet; `rows` are empty or earlier ones. */
+	pending?: boolean;
 	resetSupported?: boolean;
 	resetCredits?: ResetCredits;
 }
