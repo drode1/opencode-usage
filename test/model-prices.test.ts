@@ -40,6 +40,36 @@ describe("models.dev list prices", () => {
 		});
 	});
 
+	it("prices a mode of a model under the ID OpenCode gives it", () => {
+		const modes = indexCatalog({
+			openai: {
+				models: {
+					astra: {
+						cost: { input: 8, output: 40, cache_read: 0.4 },
+						experimental: {
+							modes: {
+								fast: { cost: { input: 16, output: 80, cache_read: 0.8 } },
+								pro: {},
+								listed: { cost: { input: 1, output: 1 } },
+							},
+						},
+					},
+					"astra-listed": { cost: { input: 3, output: 4 } },
+				},
+			},
+		});
+		expect(pickPrice(modes, "openai/astra-fast")).toEqual({
+			input: 16,
+			output: 80,
+			cacheRead: 0.8,
+			cacheWrite: 0,
+		});
+		expect(pickPrice(modes, "openai/astra")?.input).toBe(8);
+		expect(pickPrice(modes, "openai/astra-pro")).toBeUndefined();
+		// A model of its own keeps its own price.
+		expect(pickPrice(modes, "openai/astra-listed")?.input).toBe(3);
+	});
+
 	it("leaves free and unknown models unpriced", () => {
 		expect(pickPrice(catalog, "opencode/free")).toBeUndefined();
 		expect(pickPrice(catalog, "cursor/composer")).toBeUndefined();

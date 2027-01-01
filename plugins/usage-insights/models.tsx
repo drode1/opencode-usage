@@ -1,24 +1,23 @@
-import type { ModelTotal } from "./stats";
-import { millions } from "./stats";
+import type { Amounts, ModelTotal } from "./stats";
+import { aboutMoney, amountsTotal, shortTokens, sumTotals } from "./stats";
 import type { Tr } from "./types";
 
 /** From this panel width the provider and both kinds of cache have columns of their own. */
-const WIDE = 760;
+const WIDE = 900;
 /** Below this one a name has no room beside the numbers and stands above them. */
-const NARROW = 520;
-
-type Amounts = Pick<ModelTotal, "input" | "output" | "read" | "write">;
+const NARROW = 600;
 
 interface Row extends Record<string, string> {
 	id: string;
 	model: string;
+	cost: string;
 }
 interface Column {
 	key: string;
 	title: string;
 }
 
-/** The table for a narrow panel: a line with the name, and its numbers below. */
+/** The table for a narrow panel: a line with the name and cost, and the tokens below. */
 function stacked(
 	columns: readonly Column[],
 	rows: readonly Row[],
@@ -55,9 +54,14 @@ function stacked(
 						py={6}
 						fill={index ? undefined : "surface-2"}
 					>
-						<text size={12} wrap>
-							{row.model}
-						</text>
+						<row w="full" gap={8} justify="between">
+							<text size={12} minW={0} shrink wrap>
+								{row.model}
+							</text>
+							<text size={12} mono noWrap>
+								{row.cost}
+							</text>
+						</row>
 						{line(({ key }) => (
 							<text size={12} mono noWrap>
 								{row[key]}
@@ -70,7 +74,7 @@ function stacked(
 	);
 }
 
-/** Usage per model in millions of tokens: all models together, then each of them. */
+/** Tokens and cost per model: all models together, then each of them. */
 export function modelTable(
 	tr: Tr,
 	totals: readonly ModelTotal[],
@@ -79,35 +83,29 @@ export function modelTable(
 	provider: (model: ModelTotal, id: string) => string,
 ): UiNode {
 	const wide = width === 0 || width >= WIDE;
-	const amounts = ({ input, output, read, write }: Amounts) => ({
-		input: millions(input, wide),
-		output: millions(output, wide),
-		read: millions(read, wide),
-		write: millions(write, wide),
-		cache: millions(read + write, wide),
-		total: millions(input + output + read + write, wide),
+	const numbersOf = (
+		usage: Amounts & Pick<ModelTotal, "cost" | "complete">,
+	) => ({
+		input: shortTokens(usage.input),
+		output: shortTokens(usage.output),
+		read: shortTokens(usage.read),
+		write: shortTokens(usage.write),
+		cache: shortTokens(usage.read + usage.write),
+		total: shortTokens(amountsTotal(usage)),
+		cost: aboutMoney(usage.cost, usage.complete),
 	});
-	const all = totals.reduce<Amounts>(
-		(sum, model) => ({
-			input: sum.input + model.input,
-			output: sum.output + model.output,
-			read: sum.read + model.read,
-			write: sum.write + model.write,
-		}),
-		{ input: 0, output: 0, read: 0, write: 0 },
-	);
 	const providers = (model: ModelTotal) =>
 		model.providers.map((id) => provider(model, id)).join(", ");
 	const rows: Row[] = [
-		{ id: "all", model: tr("All models"), ...amounts(all) },
+		{ id: "all", model: tr("All models"), ...numbersOf(sumTotals(totals)) },
 		...totals.map((model) => ({
 			id: `model:${model.id}`,
 			model: wide ? name(model) : `${name(model)} · ${providers(model)}`,
 			provider: providers(model),
-			...amounts(model),
+			...numbersOf(model),
 		})),
 	];
-	const numbers: Column[] = [
+	const tokens: Column[] = [
 		{ key: "input", title: tr("Input") },
 		{ key: "output", title: tr("Output") },
 		...(wide
@@ -118,7 +116,7 @@ export function modelTable(
 			: [{ key: "cache", title: tr("Cache") }]),
 		{ key: "total", title: tr("Total") },
 	];
-	if (width > 0 && width < NARROW) return stacked(numbers, rows, width);
+	if (width > 0 && width < NARROW) return stacked(tokens, rows, width);
 	return (
 		<table
 			key="models"
@@ -127,9 +125,9 @@ export function modelTable(
 			columns={[
 				{ key: "model", title: tr("Model") },
 				...(wide ? [{ key: "provider", title: tr("Provider") }] : []),
-				...numbers.map((column) => ({
+				...[...tokens, { key: "cost", title: tr("Cost") }].map((column) => ({
 					...column,
-					width: wide ? 88 : 64,
+					width: wide ? 88 : column.key === "cost" ? 80 : 56,
 					align: "end" as const,
 					mono: true,
 				})),

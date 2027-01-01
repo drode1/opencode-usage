@@ -3,7 +3,14 @@ import ui from "@opencode/ui";
 import { activityRanges, calendar, localDay } from "./activity";
 import { modelTable } from "./models";
 import { loadView, type Saved, type SavedViews, storeView } from "./saved";
-import { modelTotals } from "./stats";
+import {
+	addSpend,
+	type ModelTotal,
+	modelTotals,
+	newSpend,
+	type Spend,
+	spendCost,
+} from "./stats";
 import type {
 	Account,
 	AccountRow,
@@ -68,6 +75,11 @@ const PAST_DAYS_MS = 600000;
 const KEPT_READS = 100;
 // Grok Bot reports no tokens or cost, so its usage cards count replies instead.
 const GROK = "grok-bot";
+// What a provider does not report, for its card without an account.
+const CARD_NOTES = new Map([
+	[GROK, "Grok Bot reports no tokens or cost."],
+	["cpeopleteam", "CpeopleTeam AI does not expose account quota data."],
+]);
 
 // One scan per window. OpenCode returns both text and json even for an async
 // request, so only this compact RPC may supply history to the window.
@@ -284,16 +296,10 @@ export function watchCursorRetries(
 		});
 }
 
-/** Tokens and cost of one provider or connection. Unpriced models keep their tokens apart. */
-interface Usage {
+/** Usage of one provider or connection. */
+interface Usage extends Spend {
 	tokens: number;
-	cost: number;
-	priced: boolean;
 	steps: number;
-	unpriced: Map<
-		string,
-		{ input: number; output: number; read: number; write: number }
-	>;
 }
 type UsageMap = Map<string, Usage>;
 
@@ -362,7 +368,6 @@ export default plugin.defineWindow((ctx) => {
 	let subscriptions: Subscriptions | undefined;
 	let accountKey = "";
 	let resetPending = false;
-	let openNotes = "";
 	let resetTimer: number | undefined;
 	function armResetCountdown(needed: boolean) {
 		if (resetTimer) {
@@ -859,32 +864,45 @@ export default plugin.defineWindow((ctx) => {
 			pending = true;
 			nodes.push(loadingBar(text));
 		};
-		// The tooltip shows on hover; a press, by mouse or key, keeps it open.
-		const notesIcon = (key: string, label: string, notes: Note[]) => (
-			<tooltip
-				key={`notes:${key}`}
-				side="top"
-				align="start"
-				open={openNotes === key}
-			>
-				<iconButton
-					{...noteLook(notes)}
-					size="small"
-					label={[label, ...notes.map((note) => note.text)]
-						.map((text) => text.replace(/\.$/, ""))
-						.join(". ")}
-					pressed={openNotes === key}
-					onPress={view.Handler(() => {
-						openNotes = openNotes === key ? "" : key;
-						changed.Fire();
-					})}
-				/>
-				{noteList(notes)}
-			</tooltip>
-		);
+		// Not a control: the tooltip shows on hover, and the label reads the same aloud.
+		const notesIcon = (key: string, label: string, notes: Note[]) => {
+			const { icon, ...look } = noteLook(notes);
+			return (
+				<tooltip key={`notes:${key}`} side="top" align="start">
+					<box
+						w={24}
+						h={24}
+						shrink={false}
+						center
+						role="img"
+						focusable
+						label={[label, ...notes.map((note) => note.text)]
+							.map((text) => text.replace(/\.$/, ""))
+							.join(". ")}
+					>
+						<icon w={16} h={16} {...look}>
+							{icon}
+						</icon>
+					</box>
+					{noteList(notes)}
+				</tooltip>
+			);
+		};
 		const button = (text: string, fn: () => void) => (
 			<button text={text} variant="neutral" onPress={view.Handler(fn)} />
 		);
+		const missingPrices = new Set<string>();
+		/** A model's list price; one not known yet is asked for after the render. */
+		function priceFor(model: string) {
+			if (
+				!askedPrices.has(model) &&
+				model.length <= 257 &&
+				missingPrices.size < 64 &&
+				askedPrices.size < 4096
+			)
+				missingPrices.add(model);
+			return listPrices.get(model);
+		}
 		nodes.push(
 			<row gap={2} pad={2} fill="surface-2" radius={8} align="center" wrap>
 				{tabs.map(({ name, icon }) => (
@@ -896,7 +914,6 @@ export default plugin.defineWindow((ctx) => {
 						onPress={view.Handler(() => {
 							if (tab !== name) cancelHistory();
 							selected[key] = name;
-							openNotes = "";
 							changed.Fire();
 						})}
 					/>
@@ -913,19 +930,6 @@ export default plugin.defineWindow((ctx) => {
 				limitsResource?.json?.data ?? limitsResource?.json;
 			const subs = owner && directory ? quotas(owner, directory, now) : null;
 			if (subs?.stale) earlier(subs.loadedAt, !!subs.error);
-			function priceFor(model: string) {
-				if (
-					!askedPrices.has(model) &&
-					model.length <= 257 &&
-					missingPrices.size < 64 &&
-					askedPrices.size < 4096
-				)
-					missingPrices.add(model);
-				return listPrices.get(model);
-			}
-			const missingPrices = new Set<string>();
-			// Reported costs add up at once. Unreported ones keep tokens per model
-			// and are priced at render, so a price that loads later still applies.
 			function addStats(map: UsageMap, id: string, row: StatsModel) {
 				const entry = addUsage(
 					map,
@@ -943,48 +947,11 @@ export default plugin.defineWindow((ctx) => {
 				cost: number | undefined,
 				model: string,
 			) {
-				const entry: Usage = map.get(id) ?? {
-					tokens: 0,
-					cost: 0,
-					priced: false,
-					steps: 0,
-					unpriced: new Map(),
-				};
+				const entry = map.get(id) ?? { ...newSpend(), tokens: 0, steps: 0 };
 				entry.tokens += tokenCount(tokens);
-				if (cost !== undefined && cost > 0) {
-					entry.cost += cost;
-					entry.priced = true;
-				} else if (cost === 0) {
-					const sum = entry.unpriced.get(model) ?? {
-						input: 0,
-						output: 0,
-						read: 0,
-						write: 0,
-					};
-					sum.input += tokens.input;
-					sum.output += tokens.output + tokens.reasoning;
-					sum.read += tokens.cache.read;
-					sum.write += tokens.cache.write;
-					entry.unpriced.set(model, sum);
-				}
+				addSpend(entry, model, tokens, cost);
 				map.set(id, entry);
 				return entry;
-			}
-			function entryCost(entry: Usage) {
-				let cost = entry.cost;
-				let priced = entry.priced;
-				for (const [model, sum] of entry.unpriced) {
-					const price = priceFor(model);
-					if (!price) continue;
-					cost +=
-						(sum.input * price.input +
-							sum.output * price.output +
-							sum.read * (price.cacheRead ?? 0) +
-							sum.write * (price.cacheWrite ?? 0)) /
-						1e6;
-					priced = true;
-				}
-				return { cost, priced };
 			}
 			function providerStats(rows: StatsModel[] | null) {
 				if (!rows) return null;
@@ -1131,7 +1098,7 @@ export default plugin.defineWindow((ctx) => {
 				for (const id of ids) {
 					const row = map.get(id);
 					if (row) {
-						const total = entryCost(row);
+						const total = spendCost(row, priceFor);
 						tokens += row.tokens;
 						cost += total.cost;
 						priced ||= total.priced;
@@ -1578,30 +1545,25 @@ export default plugin.defineWindow((ctx) => {
 						!(provider.id === "opencode-go" && limits?.go) &&
 						!(provider.id === "opencode" && limits?.budgets?.length),
 				);
-				for (const provider of others)
+				for (const provider of others) {
+					const note = CARD_NOTES.get(provider.id);
 					providerCards.push(
 						usageCard(
 							provider.name,
 							providerIcon(provider.integrationID ?? provider.id),
 							[],
 							[
-								...(provider.id === "cpeopleteam"
-									? [
-											weakText(
-												"CpeopleTeam AI does not expose account quota data.",
-											),
-										]
-									: []),
 								...(provider.id === GROK
 									? replyRows()
 									: usageRows([provider.id])),
 							],
-							provider.id === GROK &&
-								notesIcon(`card:${GROK}`, provider.name, [
-									info(tr("Grok Bot reports no tokens or cost.")),
+							!!note &&
+								notesIcon(`card:${provider.id}`, provider.name, [
+									info(tr(note)),
 								]),
 						),
 					);
+				}
 			} else if (
 				providers?.status === "loading" ||
 				integrations?.status === "loading"
@@ -1639,6 +1601,29 @@ export default plugin.defineWindow((ctx) => {
 				save(owner, now, slots);
 		} else if (tab === "Models") {
 			armResetCountdown(false);
+			const last = TREND_DAYS - 1;
+			const ranges =
+				modelPeriod === "Today"
+					? [dayStats(last)]
+					: modelPeriod === "Yesterday"
+						? [dayStats(last - 1)]
+						: Array.from(
+								{ length: modelPeriod === "Week" ? 7 : TREND_DAYS },
+								(_, index) => dayStats(last - index),
+							);
+			if (modelPeriod === "Month") ranges.push(olderStats());
+			const rows = ranges.flatMap((range) => (range ? [range] : []));
+			const known = rows.length === ranges.length;
+			const totals = known ? modelTotals(rows, priceFor) : [];
+			requestListPrices(owner, directory, [...missingPrices]);
+			const modelName = ({ id, providers }: ModelTotal) =>
+				providers.flatMap(
+					(provider) => models.Get(provider, id).modelName ?? [],
+				)[0] ?? id;
+			// While prices load, a missing one does not mean that there is none.
+			const unpriced = listPriceRequest
+				? []
+				: totals.filter((model) => !model.complete).map(modelName);
 			nodes.push(
 				<row align="center" gap={4}>
 					<select
@@ -1657,10 +1642,18 @@ export default plugin.defineWindow((ctx) => {
 							}
 						})}
 					/>
-					<text size={12} color="text-weak">
-						{tr("Millions of tokens")}
-					</text>
 					{notesIcon("models", tr("Models"), [
+						...(unpriced.length
+							? [
+									{
+										kind: "warning" as const,
+										text: tr(
+											"The cost is partial. No public price for: {{models}}.",
+											{ models: unpriced.join(", ") },
+										),
+									},
+								]
+							: []),
 						info(
 							tr("Week is the last 7 days and month the last 30, with today."),
 						),
@@ -1670,38 +1663,33 @@ export default plugin.defineWindow((ctx) => {
 								"The total is input, output with reasoning, cache reads and cache writes.",
 							),
 						),
+						info(
+							tr(
+								"Cost is approximate: these tokens at public API prices. A subscription is not billed this way.",
+							),
+						),
+						info(
+							tr(
+								"The higher price of a long context counts only where OpenCode recorded the cost.",
+							),
+						),
 					])}
 				</row>,
 			);
-			const last = TREND_DAYS - 1;
-			const ranges =
-				modelPeriod === "Today"
-					? [dayStats(last)]
-					: modelPeriod === "Yesterday"
-						? [dayStats(last - 1)]
-						: Array.from(
-								{ length: modelPeriod === "Week" ? 7 : TREND_DAYS },
-								(_, index) => dayStats(last - index),
-							);
-			if (modelPeriod === "Month") ranges.push(olderStats());
-			const rows = ranges.flatMap((range) => (range ? [range] : []));
-			if (rows.length === ranges.length) {
-				const totals = modelTotals(rows);
+			if (known) {
 				if (totals.length)
 					nodes.push(
 						modelTable(
 							tr,
 							totals,
 							width,
-							({ id, providers }) =>
-								providers.flatMap(
-									(provider) => models.Get(provider, id).modelName ?? [],
-								)[0] ?? id,
+							modelName,
 							({ id }, provider) =>
 								models.Get(provider, id).providerName ?? provider,
 						),
 					);
 				else line(tr("No model usage in this period."));
+				if (priceFailed) failure("Could not load model prices.");
 			} else if (failed) failure("Could not load model usage.");
 			else loading(tr("Loading usage…"));
 		} else if (tab === "Sessions") {

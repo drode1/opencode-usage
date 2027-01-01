@@ -31,16 +31,25 @@ function rate(cost: unknown): Rate | undefined {
 /** Indexes the models.dev catalog as model id → provider id → list price. */
 export function indexCatalog(value: unknown): Catalog {
 	const catalog: Catalog = new Map();
+	function add(model: string, provider: string, cost: unknown) {
+		const price = rate(cost);
+		if (!price) return;
+		const byProvider = catalog.get(model) ?? new Map<string, Rate>();
+		byProvider.set(provider, price);
+		catalog.set(model, byProvider);
+	}
 	if (value === null || typeof value !== "object") return catalog;
 	for (const [provider, entry] of Object.entries(value)) {
 		const models = member(entry, "models");
 		if (models === null || typeof models !== "object") continue;
 		for (const [model, info] of Object.entries(models)) {
-			const price = rate(member(info, "cost"));
-			if (!price) continue;
-			const byProvider = catalog.get(model) ?? new Map<string, Rate>();
-			byProvider.set(provider, price);
-			catalog.set(model, byProvider);
+			add(model, provider, member(info, "cost"));
+			// OpenCode lists each mode as a model of its own, like `gpt-5.5-fast`.
+			const modes = member(member(info, "experimental"), "modes");
+			if (modes === null || typeof modes !== "object") continue;
+			for (const [mode, options] of Object.entries(modes))
+				if (!Object.hasOwn(models, `${model}-${mode}`))
+					add(`${model}-${mode}`, provider, member(options, "cost"));
 		}
 	}
 	return catalog;

@@ -142,5 +142,7 @@
 	"Could not load model usage.": "Could not load model usage.",
 	"Cache": "Cache",
 	"Provider": "Provider",
-	"Millions of tokens": "Millions of tokens"
+	"Cost is approximate: these tokens at public API prices. A subscription is not billed this way.": "Cost is approximate: these tokens at public API prices. A subscription is not billed this way.",
+	"The higher price of a long context counts only where OpenCode recorded the cost.": "The higher price of a long context counts only where OpenCode recorded the cost.",
+	"The cost is partial. No public price for: {{models}}.": "The cost is partial. No public price for: {{models}}."
 }

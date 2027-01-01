@@ -675,11 +675,11 @@ function tooltipLines(node: OpenCodeNode): string[] {
 	return values;
 }
 
-// The icons that open a tooltip, one per kind of note.
+// The icons that explain something on hover, one per kind of note.
 function noteIcons(node: OpenCodeNode): unknown[] {
 	const icons: unknown[] = [];
 	walk(node, (current) => {
-		if (current.type === "iconButton") icons.push(current.props.icon);
+		if (current.type === "tooltip") icons.push(need(current, "icon").props.id);
 	});
 	return icons;
 }
@@ -816,10 +816,12 @@ it("shows CpeopleTeam AI spend and explains unavailable account quotas", async (
 	const [card] = cards(await draw());
 	const values = textValues(card);
 	expect(firstText(card)).toBe("CpeopleTeam AI");
-	expect(values).toContain(
+	expect(tooltipLines(card)).toEqual([
 		"CpeopleTeam AI does not expose account quota data.",
-	);
-	expect(values).toContain("$0.25 · 17 tokens");
+	]);
+	expect(noteIcons(card)).toEqual(["info"]);
+	// The name, the explanation, then only the rows of numbers.
+	expect(values.slice(2, 4)).toEqual(["Today", "$0.25 · 17 tokens"]);
 });
 
 it("shows the previous result at once on reopen and refreshes it in the background", async () => {
@@ -1167,45 +1169,173 @@ it("counts tokens per model for each period by local days", async () => {
 		);
 	};
 	expect(await shown()).toEqual([
-		"All models  1.00 2.00 5.00 1.00 9.00",
-		"Model A openai, x 1.00 2.00 5.00 1.00 9.00",
-		"tiny x <0.01 0 0 0 <0.01",
+		"All models  1.00M 2.00M 5.00M 1.00M 9.00M —",
+		"Model A openai, x 1.00M 2.00M 5.00M 1.00M 9.00M —",
+		"tiny x 30 0 0 0 30 —",
 	]);
 	expect(await shown("Yesterday")).toEqual([
-		"All models  3.00 0 0 0 3.00",
-		"b x 3.00 0 0 0 3.00",
+		"All models  3.00M 0 0 0 3.00M —",
+		"b x 3.00M 0 0 0 3.00M —",
 	]);
 	const totals = (rows: string[]) =>
-		rows.map((row) => row.replace(/^(\S+).* (\S+)$/, "$1 $2"));
+		rows.map((row) => row.replace(/^(\S+).* (\S+) \S+$/, "$1 $2"));
 	expect(totals(await shown("Week"))).toEqual([
-		"All 14.00",
-		"Model 9.00",
-		"b 4.00",
-		"c 1.00",
-		"tiny <0.01",
+		"All 14.0M",
+		"Model 9.00M",
+		"b 4.00M",
+		"c 1.00M",
+		"tiny 30",
 	]);
 	const month = totals(await shown("Month"));
 	expect(month.slice(1)).toEqual([
-		"d 12.34",
-		"c 11.00",
-		"Model 9.00",
-		"b 4.00",
-		"tiny <0.01",
+		"d 12.3M",
+		"c 11.0M",
+		"Model 9.00M",
+		"b 4.00M",
+		"tiny 30",
 	]);
 	// The same as one count over the whole period.
 	const recount = answered
 		.filter(({ at }) => at >= today - 29 * day)
 		.reduce((sum, { tokens }) => sum + tokens.reduce((a, b) => a + b), 0);
-	expect(month[0]).toBe(`All ${(recount / 1e6).toFixed(2)}`);
+	expect(month[0]).toBe(`All ${(recount / 1e6).toFixed(1)}M`);
 	// Less room: one column for the cache, the provider beside the name.
 	expect((await shown("Today", 600))[1]).toBe(
-		"Model A · openai, x 1.00 2.00 6.00 9.00",
+		"Model A · openai, x 1.00M 2.00M 6.00M 9.00M —",
 	);
 	const narrow = await draw(320);
 	expect(find(narrow, "table")).toBeUndefined();
 	expect(textValues(narrow).join(" ")).toContain(
-		"Model A · openai, x 1.00 2.00 6.00 9.00",
+		"Model A · openai, x — 1.00M 2.00M 6.00M 9.00M",
 	);
+});
+
+it("prices each model like the provider cards and says when the sum is partial", async () => {
+	const M = 1e6;
+	const tokens = (input = 0, output = 0, read = 0, write = 0) => ({
+		input,
+		output: output / 2,
+		reasoning: output / 2,
+		cache: { read, write },
+	});
+	const usage = (providerID: string, id: string, cost: number, t: object) => ({
+		model: { providerID, id },
+		tokens: t,
+		cost,
+		steps: 1,
+	});
+	const priced = [
+		// A subscription reports no cost: four kinds of tokens at list prices.
+		usage("codex", "sub", 0, tokens(M, M, 10 * M, M)),
+		// A reported cost stays as it is, though there is a list price too.
+		usage("api", "paid", 1234.5, tokens(M)),
+		// One model through two providers: 2 reported and 1 from the list.
+		usage("api", "both", 2, tokens(M)),
+		usage("codex", "both", 0, tokens(M)),
+	];
+	const options = {
+		quotas: [],
+		connected: ["codex", "api", "free"].map((id) => ({ id, name: id })),
+		prices: [
+			{
+				model: "codex/sub",
+				input: 1,
+				output: 5,
+				cacheRead: 0.1,
+				cacheWrite: 2,
+			},
+			{ model: "api/paid", input: 9, output: 9, cacheRead: 9, cacheWrite: 9 },
+			{ model: "codex/both", input: 1, output: 5, cacheRead: 0, cacheWrite: 0 },
+		],
+	};
+	const show = async (rows: unknown[]) => {
+		const { draw } = createOpenCodeProviders({
+			...options,
+			stats: () => ({ status: "ready", json: { data: { models: rows } } }),
+		});
+		const found = cards(await draw());
+		pressButton(await draw(), "Models");
+		// The first drawing asks for the prices.
+		await draw();
+		const tree = await draw(900);
+		const table = need(tree, "table").props.rows as Record<string, string>[];
+		return {
+			cards: Object.fromEntries(
+				found.map((card) => [firstText(card), textValues(card)]),
+			),
+			costs: Object.fromEntries(table.map((row) => [row.id, row.cost])),
+			icon: noteIcons(tree),
+			notes: tooltipLines(tree).join(" "),
+		};
+	};
+	const full = await show(priced);
+	// 1 + 5 + 10 × 0.1 + 2
+	expect(full.costs).toEqual({
+		all: "≈$1,247",
+		"model:sub": "≈$9.00",
+		"model:paid": "≈$1,235",
+		"model:both": "≈$3.00",
+	});
+	expect(full.icon).toEqual(["info"]);
+	// The cards add up to the same: codex 9 + 1, api 1234.5 + 2.
+	expect(full.cards.codex).toContain("$10.00 · 14M tokens");
+	expect(full.cards.api).toContain("$1236.50 · 2M tokens");
+
+	const partial = await show([
+		...priced,
+		usage("free", "unknown", 0, tokens(M)),
+	]);
+	expect(partial.costs).toMatchObject({
+		all: "≥$1,247",
+		"model:unknown": "—",
+		"model:sub": "≈$9.00",
+	});
+	expect(partial.icon).toEqual(["warning"]);
+	expect(partial.notes).toContain("unknown");
+	expect(full.notes).not.toContain("unknown");
+});
+
+it("shortens token counts and costs without losing small or round ones", () => {
+	const { shortTokens, aboutMoney } = loadGui("./stats") as {
+		shortTokens: (tokens: number) => string;
+		aboutMoney: (cost: number | undefined, complete: boolean) => string;
+	};
+	expect(
+		[
+			0, 30, 999, 1000, 12_400, 999_499, 999_500, 2_500_000, 43_120_000,
+			148_000_000, 999_500_000, 1_200_000_000, 1_234_000_000_000,
+		].map(shortTokens),
+	).toEqual([
+		"0",
+		"30",
+		"999",
+		"1.00K",
+		"12.4K",
+		"999K",
+		"1.00M",
+		"2.50M",
+		"43.1M",
+		"148M",
+		"1.00B",
+		"1.20B",
+		"1234B",
+	]);
+	expect(
+		[undefined, 0.001, 0.005, 17.7408, 999.994, 999.996, 12345.6].map((cost) =>
+			aboutMoney(cost, true),
+		),
+	).toEqual([
+		"—",
+		"<$0.01",
+		"≈$0.01",
+		"≈$17.74",
+		"≈$999.99",
+		"≈$1,000",
+		"≈$12,346",
+	]);
+	expect(aboutMoney(17.7408, false)).toBe("≥$17.74");
+	// The known part is next to nothing and the rest is unknown.
+	expect(aboutMoney(0.001, false)).toBe("—");
 });
 
 it("says so when no model was used in the period", async () => {
@@ -2896,22 +3026,46 @@ it("показывает сбросы любого провайдера, кот�
 	expect(confirmBodies[0]).toMatch(
 		/^Spend the nearest reset for .+\?\nFable limit reset · Expires D/,
 	);
+});
 
-	const tips = (node: OpenCodeNode) => {
-		const open: unknown[] = [];
-		let toggle: unknown;
-		walk(node, (n) => {
-			if (n.type === "tooltip") open.push(n.props.open);
-			if (n.type === "iconButton") toggle ??= n.props.onPress;
+it("explains on hover only: no icon with a tooltip takes a press", async () => {
+	const { draw } = createOpenCodeProviders({
+		statsModels: grokStats,
+		connected: [{ id: "cpeopleteam", name: "CpeopleTeam AI" }],
+		quotas: [
+			openaiAccount("one", "conn-a", "a", [quotaRow("Codex", 40, 0)], {
+				availableCount: 1,
+				connectionId: "conn-b",
+				accountId: "b",
+				entries: [],
+			}),
+			{ providerID: "grok-bot", account: "g", connectionId: "g", rows: [] },
+		],
+	});
+	const triggers = (node: OpenCodeNode) => {
+		const found: OpenCodeNode[] = [];
+		walk(node, (current) => {
+			if (current.type === "tooltip") found.push(current);
 		});
-		return { open, toggle: toggle as () => void };
+		return found;
 	};
-	expect(tips(tree).open).toEqual([false, false, false]);
-	tips(tree).toggle();
-	const pressed = await draw();
-	expect(tips(pressed).open).toEqual([true, false, false]);
-	tips(pressed).toggle();
-	expect(tips(await draw()).open).toEqual([false, false, false]);
+	const providers = triggers(await draw());
+	expect(providers).toHaveLength(3);
+	pressButton(await draw(), "Models");
+	const all = [...providers, ...triggers(await draw())];
+	expect(all).toHaveLength(4);
+	for (const tooltip of all) {
+		expect(tooltip.props.open).toBeUndefined();
+		// A screen reader gets the text from the icon itself.
+		for (const line of tooltipLines(tooltip))
+			expect(tooltip.children[0].props.label).toContain(
+				line.replace(/\.$/, ""),
+			);
+		walk(tooltip, ({ type, props }) => {
+			expect(type).not.toMatch(/button/i);
+			expect(props.onPress).toBeUndefined();
+		});
+	}
 });
 
 it("a tooltip takes the look of its most serious note", () => {
