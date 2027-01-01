@@ -76,6 +76,7 @@ jobs:
       - name: Check diff
         run: git diff --check
 
+  # Validate has already checked this commit: here it only gets a version, a tag, and a release.
   release:
     name: Release
     needs: validate
@@ -93,18 +94,11 @@ jobs:
     container:
       image: node:26-bookworm
     steps:
-      - name: Install system tools
-        run: |
-          set -euo pipefail
-          apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bash ca-certificates curl git python3
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: true
-      - name: Install locked dependencies
-        run: npm ci
       - name: Verify WASM from Validate
         env:
           VALIDATED_WASM: ${{ needs.validate.outputs.wasm }}
