@@ -261,8 +261,19 @@ const ui = {
 		changePeriod = props.onChange;
 	},
 };
+let saved = {};
 const services = {
 	Server: server,
+	Models: { Get: () => ({}) },
+	Store: {
+		Value: () => ({
+			Get: () => saved,
+			Set(value) {
+				// Written to disk as JSON, so a saved view must survive it.
+				saved = JSON.parse(JSON.stringify(value));
+			},
+		}),
+	},
 	System: { Now: () => now, UtcOffset: () => 0 },
 	Sessions: { Get: () => current },
 	I18n: { T: (k) => k, Has: () => false, Date: () => "" },
@@ -300,9 +311,8 @@ for (let i = 0; i < 6; i++) {
 	const stopProviders = timer(warm ? "warmProviders" : "providers");
 	draw();
 	if (warm) {
-		// A reopened panel shows the previous totals before it asks again.
+		// A reopened panel shows the totals it just counted and does not ask again.
 		assert(cells.some((c) => c.includes("$267357.0762 · 936K tokens")));
-		assert(cells.includes("Showing earlier data. Updating…"));
 	}
 	await settle();
 	draw();
