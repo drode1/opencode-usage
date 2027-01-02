@@ -1,11 +1,11 @@
-# opencode-usage
+# Usage for OpenCode
 
 <p align="center">
   <a href="README.md">English</a> |
   <a href="README_RU.md">Русский</a>
 </p>
 
-> **Disclaimer.** This is an independent plugin. It is not affiliated with, endorsed by or maintained by the OpenCode project or Anomaly.
+> **Disclaimer.** This is an independent plugin. It is not affiliated with, endorsed by or maintained by the OpenCode project, Anomaly, Cursor, xAI, OpenAI or Anthropic.
 
 A usage plugin for OpenCode: the **Usage** window in OpenCode Desktop and a server RPC with subscription quotas for Cursor, Grok Bot, Codex, Claude and OpenCode. Go and Console limits are read per connection without changing the active workspace. Release tags `vX.Y.Z` point to a commit with the built `dist/usage.wasm`. They hold no Rust sidecar yet, so an installed version counts limits in TypeScript; the sidecar runs only where you build it.
 
@@ -57,10 +57,10 @@ OpenCode installs the package from the repository without manual cloning. The pa
 ## The window
 
 - **Providers:** a card for each connection with its limits, cost, tokens and a two-week trend. Each limit shows the date its window ends and the time left until then.
-- **Models:** a table with the input, output, cache and total of each model in millions of tokens, largest first, and all models together on top. A list chooses the period: today, yesterday, the last 7 days or the last 30 days, both with today. Days start at local midnight, and an answer belongs to the day it started. The total is input, output with reasoning, cache reads and cache writes; a narrow panel shows both kinds of cache as one number. A model used through several providers is one row; models without tokens are not listed.
+- **Models:** a table with the input, output, cache, total and approximate cost of each model, largest first, and all models together on top. A list chooses the period: today, yesterday, the last 7 days or the last 30 days, both with today. Days start at local midnight, and an answer belongs to the day it started. The total is input, output with reasoning, cache reads and cache writes; a narrow panel shows both kinds of cache as one number. A model used through several providers is one row; models without tokens are not listed. Numbers are shortened to K, M or B. The cost is these tokens at public API prices, so a subscription is not billed this way. A model with no public price shows a dash; the cost of all models then starts with ≥ and the icon turns yellow.
 - **Sessions:** tokens, cache and cost of each session for the chosen period.
 - **Activity:** the days of the past year when models worked.
-- **Icons with a tooltip:** an explanation is a plain info icon, incomplete data is a yellow triangle, an error is a red cross. Hover over an icon to read its text, or press it to keep the text open. The icon beside **Rate Limit Resets** lists the resets and their dates, and the one on the Grok Bot card says what Grok Bot does not report.
+- **Icons with a tooltip:** an explanation is a plain info icon, incomplete data is a yellow triangle, an error is a red cross. Hover over an icon to read its text. The icon beside **Rate Limit Resets** lists the resets and their dates, and the one on the Grok Bot card says what Grok Bot does not report.
 - **Use reset:** spending a rate limit reset (Codex or Claude) asks for its own confirmation.
 
 ## Rollback

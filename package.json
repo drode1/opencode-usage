@@ -1,6 +1,7 @@
 {
 	"name": "@eremezov/opencode-usage",
 	"version": "1.1.2",
+	"description": "Project and session usage, provider limits",
 	"private": true,
 	"type": "module",
 	"exports": {
